@@ -1,0 +1,6 @@
+# 统一换行策略（防止 clone 后 .bat 变 LF-only 导致 cmd 解析 % 出错）
+# .bat/.cmd 必须 CRLF；.sh 必须 LF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.sh  text eol=lf
+*.md  text eol=lf

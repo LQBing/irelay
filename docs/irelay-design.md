@@ -1,0 +1,178 @@
+# irelay — 设计说明（SPEC 扩展）
+
+> 本文是 `SPEC.md` 的详细设计说明，供实现阶段使用。规格以 `docs/SPEC.md` 为准；两者冲突时以 SPEC 为准。
+
+## 1. 目的
+
+单文件 Docker 镜像中转工具：在不能直连外网的机器与可联网的中转机之间，经中转仓库搬运镜像（pull → retag → push），避免重复推送。
+
+## 2. 命令
+
+| 命令 | 说明 |
+| --- | --- |
+| `irelay push <REF>` | 从源 registry 拉取 `REF`，改名为中转 tag 后推入中转仓库 |
+| `irelay pull <REF>` | 从中转仓库拉取镜像并改回 `REF`；未命中时经 ssh 让中转机补货后重试一次 |
+
+- 缺少子命令、未知子命令、参数个数不为 1 → 用法错误，退出 1，且不调用 `docker`。
+
+## 3. 环境变量
+
+| 名称 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `DOCKER_MIRROR_REP` | 是 | — | 中转仓库，形如 `<registry>/<ns>/<image>`，不含 tag / digest |
+| `DOCKER_TRANSPORT_SERVER_HOST` | 否 | 空 | 中转机地址，仅 `pull` 失败时使用 |
+| `DOCKER_MIRROR_TAG_INCLUDE_HOST` | 否 | `0` | `0` = CANON 不含 registry（tag 短）；`1` = CANON 含 registry（跨 registry 独立） |
+| `DOCKER_MIRROR_TAG_INCLUDE_DIGEST` | 否 | `0` | `0` = CANON 不含 digest（后推覆盖）；`1` = 输入自带 `@` 时 digest 编入 CANON（不同 digest 独立） |
+
+- `DOCKER_MIRROR_TAG_INCLUDE_HOST` 仅接受 `0` 或 `1`（空视同 `0`），其他取值 → 用法错误，退出 1。
+- 远端补货时使用**中转机自身登录环境**中的这些变量；relay 命令不得包含 `export`。
+
+## 4. 引用解析
+
+对齐 Docker `distribution/reference`。
+
+### 4.1 归一化
+
+- 默认 registry `docker.io`；docker.io 下的单段名补 `library/`；缺 tag 补 `latest`。
+- registry host 大小写不敏感 → 统一转小写（含 IPv6 字面量中的十六进制 `A-F` → `a-f`）。
+- repository path 必须全小写，否则报错。
+- tag 大小写敏感，允许大写。
+- 支持：registry 端口（`:5000`）、多级 namespace、IPv4、IPv6 字面量（`[::1]:5000/ns/img:tag`）。
+- digest 引用 `name[:tag]@sha256:...` 允许；`pull` 使用原引用。`DOCKER_MIRROR_TAG_INCLUDE_DIGEST=0`（默认）时 `retag` 丢弃 `@` 之后的部分；`=1` 时 digest 参与 `CANON`。digest 仅接受 `sha256:`，hex 64 位、大小写归一为小写；其他算法视为非法引用。
+
+### 4.2 产物
+
+| 名称 | 定义 |
+| --- | --- |
+| `NAME` | `<domain>/<path>`，domain 已小写 |
+| `PATH` | `<path>`（不含 domain） |
+| `TAG` | 归一化后的 tag（缺省 `latest`） |
+| `CANON` | 见 4.3 |
+
+### 4.3 CANON（由 `DOCKER_MIRROR_TAG_INCLUDE_HOST` 决定）
+
+| 取值 | CANON |
+| --- | --- |
+| `0`（默认） | `PATH:TAG` |
+| `1` | `NAME:TAG` |
+
+- 两种模式下 `NAME` / `PATH` / `TAG` 的解析结果完全一致，差异只体现在 CANON。
+- 默认模式下，同一中转仓库内同一 `PATH` 的不同源 registry 视为同一镜像（共用 tag）；需要按 registry 区分时置 `1`。
+- 端口与 IPv6 在两种模式下都必须正确解析（否则会把端口冒号误判为 tag 分隔符）；仅模式 `1` 才把它们编码进 tag。
+- digest 追加：`DOCKER_MIRROR_TAG_INCLUDE_DIGEST=0`（默认）不追加；`=1` 且输入 REF 自带 `@` 时在主体后追加 `@sha256:<hex>`，因此 `CANON` 可能形如 `path:tag@sha256:<hex>` 或 `name:tag@sha256:<hex>`；输入不带 `@` 时不追加（不额外调用 docker 解析 digest）。
+
+### 4.4 拒绝
+
+大写 repository path、空段、非法分隔符、非法端口、非法 digest、纯 64 位 hex identifier、repository name 超过 255 字符、tag 含非法字符 → 解析失败，退出 1。
+
+## 5. 中转 tag 转义
+
+### 5.1 编码
+
+CANON → tag 使用单射、可逆编码，引导符 `_`：
+
+| 原字符 | 编码 |
+| --- | --- |
+| `_` | `__` |
+| `/` | `_s` |
+| `:` | `_c` |
+| `[` | `_b` |
+| `]` | `_e` |
+| `@` | `_a` |
+
+- 仅这六个字符需要处理；其余字符原样保留（`a-z`、`0-9`、`.`、`-`，以及 tag 中的 `A-Z`）。
+- 编码结果必然匹配 Docker tag 语法 `[\w][\w.-]{0,127}`。
+- 必须使用引导符编码，不得直接替换（否则 `a_b/c` 与 `a/b_c` 会撞成同一 tag，破坏单射）。
+
+### 5.2 解码
+
+从左到右扫描：`__` → `_`，`_s` → `/`，`_c` → `:`，`_b` → `[`，`_e` → `]`，`_a` → `@`；`_` 位于末尾或后接其他字符 → 非法。
+
+### 5.3 长度
+
+- 编码后长度 > 128：`DOCKER_MIRROR_TAG_INCLUDE_DIGEST=0` 时报 `mirror tag too long`，退出 1，且不调用 `docker`；`=1` 时从 digest 的 hex 尾部截短至恰好 128，但至少保留 12 位 hex（48 bit），放不下则报 `mirror tag too long`；截短后 digest 不可完整还原。
+- 上限 128 来自容器标准 tag 语法 `[\w][\w.-]{0,127}`；repository name 上限 255 不适用此判据。
+
+### 5.4 中转引用
+
+- `MIRROR_TAG = <编码后的 CANON>`
+- `MIRROR = <DOCKER_MIRROR_REP>:<MIRROR_TAG>`
+
+## 6. 输出与退出码
+
+- stdout：整体成功（退出 0）时输出**恰好一行** `MIRROR_TAG=<MIRROR_TAG>`。
+- stderr：所有进度与错误，每条以 `irelay: ` 开头。
+- 退出码：`0` 成功；`1` 全部受控失败。
+- sh 与 bat 的错误文本必须逐字一致。稳定文本如下：
+
+```
+irelay: usage: irelay push <REF> | irelay pull <REF>
+irelay: DOCKER_MIRROR_REP is required
+irelay: invalid DOCKER_MIRROR_REP: <value>
+irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_HOST: <value>
+irelay: invalid reference: <value>
+irelay: mirror tag too long: <len> > 128
+irelay: docker pull failed: <ref>
+irelay: docker tag failed: <src> -> <dst>
+irelay: docker push failed: <ref>
+```
+
+## 7. 行为
+
+### 7.1 push
+
+1. 解析 `REF`、计算 `MIRROR`；失败即退出 1。
+2. `docker pull <REF 原样>`。
+3. `docker tag <REF 原样> <MIRROR>`。
+4. `docker push <MIRROR>`。
+5. 成功 → stdout 输出 `MIRROR_TAG=<MIRROR_TAG>`，退出 0。
+
+任一步失败 → 立即停止，退出 1。
+
+### 7.2 pull
+
+1. 解析 `REF`、计算 `MIRROR`；失败即退出 1。
+2. `docker pull <MIRROR>`。
+3. 失败且 `DOCKER_TRANSPORT_SERVER_HOST` 非空 → `ssh <HOST> "sh -l -c 'irelay push <REF>'"`（**忽略其退出码**），随后重试一次 `docker pull <MIRROR>`。
+4. 仍未成功 → 退出 1。
+5. 成功 → `docker tag <MIRROR> <NAME>:<TAG>`（digest 引用在此丢弃 `@` 之后的部分，缺 tag 时为 `latest`）。
+6. 成功 → stdout 输出 `MIRROR_TAG=<MIRROR_TAG>`，退出 0。
+
+约束：
+
+- 补货与重试各恰好一次，不得循环。
+- 未配置 `DOCKER_TRANSPORT_SERVER_HOST` 时失败直接退出 1。
+- 两端 `DOCKER_MIRROR_TAG_INCLUDE_HOST` 与 `DOCKER_MIRROR_TAG_INCLUDE_DIGEST` 必须一致；不一致时表现为"未命中 → 补货 → 仍未命中 → 退出 1"，不得静默成功。
+
+## 8. 平台
+
+| 文件 | 运行环境 | 行尾 |
+| --- | --- | --- |
+| `irelay.sh` | POSIX sh / dash | LF |
+| `irelay.bat` | Windows cmd | CRLF |
+
+- `.bat` 中所有外部命令参数必须加引号。
+- 两者解析结果、`MIRROR_TAG`、stdout / stderr 文本、退出码必须一致。
+
+## 9. 一致性验收
+
+- 以同一份用例表驱动 sh 与 bat；对每个用例分别比较 stdout、stderr、退出码，必须逐字节相同。
+- 用例至少覆盖：归一化（默认 registry / `library/` / `latest`）、大小写、端口、IPv4、IPv6、digest、五个转义字符、长度边界（128 / 129）、两种 CANON 模式、全部失败分支。
+
+## 10. 部署（远端补货）
+
+- 中转机需将 `irelay` 安装为可执行文件（如 `/usr/local/bin/irelay` 并 `chmod +x`），否则 `sh -l -c 'irelay push ...'` 会 command not found。中转机登录环境需设置与本机一致的 `DOCKER_MIRROR_REP`、`DOCKER_MIRROR_TAG_INCLUDE_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_DIGEST`。
+
+## 11. 已确认的设计决策（2026-11-27）
+
+- **CANON 模式默认值**：`DOCKER_MIRROR_TAG_INCLUDE_HOST` 默认 `0`（不含 registry，tag 短）。已知限制见 4.3：同一 `PATH` 的不同源 registry 被视为同一镜像、共用 tag，后推覆盖先推；需要按 registry 区分时置 `1`。
+- **digest 引用**：由 `DOCKER_MIRROR_TAG_INCLUDE_DIGEST` 控制，默认 `0`——`repo@sha256:X` 与 `repo[:tag]` 共用同一 MIRROR，后推覆盖先推。置 `1` 时 digest 编入 `CANON`，不同 digest 得到不同 MIRROR；编码后超过 128 时从 digest 的 hex 尾部截短（有损，不可完整还原）。
+
+## 12. 实现前必须处理的评审项（摘要）
+
+以下为对本文的独立评审（Oracle）结论，实现阶段必须处理：
+
+- **运行期输出行尾**：cmd 的 `echo` 产生 CRLF，sh 产生 LF，与 9 的"逐字节相同"直接冲突 → 必须规定运行期输出统一为 LF。
+- **外部命令 stdout**：`docker` / `ssh` 的 stdout 必须重定向到 stderr，否则 6 的"stdout 恰好一行"失效（ssh 补货腿会带出远端的 `MIRROR_TAG=` 行）。
+- **`DOCKER_MIRROR_REP` 判定规则**：需明确段数、是否含显式 registry、是否允许端口、大小写是否归一、何时报 `invalid DOCKER_MIRROR_REP`。
+- **其他**：校验顺序、补货失败/重试耗尽的稳定错误文本、`PATH` 是否包含补出的 `library/`、64-hex 拒绝的作用域、255 长度是否包含 domain、`--help` 行为、sh 侧用 dash 执行（Git Bash 的 bash 会掩盖不兼容）。
