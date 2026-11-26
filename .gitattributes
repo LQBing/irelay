@@ -4,3 +4,4 @@
 *.cmd text eol=crlf
 *.sh  text eol=lf
 *.md  text eol=lf
+*.tsv text eol=lf

@@ -90,7 +90,7 @@ CANON → tag 使用单射、可逆编码，引导符 `_`：
 
 ### 5.3 长度
 
-- 编码后长度 > 128：`DOCKER_MIRROR_TAG_INCLUDE_DIGEST=0` 时报 `mirror tag too long`，退出 1，且不调用 `docker`；`=1` 时从 digest 的 hex 尾部截短至恰好 128，但至少保留 12 位 hex（48 bit），放不下则报 `mirror tag too long`；截短后 digest 不可完整还原。
+- 编码后长度 > 128：`DOCKER_MIRROR_TAG_INCLUDE_DIGEST=0` 时报 `mirror tag too long`，退出 1，且不调用 `docker`；`=1` 时从 digest 的 hex 尾部截短至恰好 128，但至少保留 12 位 hex（48 bit），放不下则报 `mirror tag too long`；截短后 digest 不可完整还原。报错中的 `<len>` 一律为**未截短的完整编码长度**。
 - 上限 128 来自容器标准 tag 语法 `[\w][\w.-]{0,127}`；repository name 上限 255 不适用此判据。
 
 ### 5.4 中转引用
@@ -101,7 +101,7 @@ CANON → tag 使用单射、可逆编码，引导符 `_`：
 ## 6. 输出与退出码
 
 - stdout：整体成功（退出 0）时输出**恰好一行** `MIRROR_TAG=<MIRROR_TAG>`。
-- stderr：所有进度与错误，每条以 `irelay: ` 开头。
+- stderr：irelay 自身产生的进度与错误，每条以 `irelay: ` 开头；被重定向到 stderr 的外部命令输出不保证此前缀。
 - 退出码：`0` 成功；`1` 全部受控失败。
 - sh 与 bat 的错误文本必须逐字一致。稳定文本如下：
 
@@ -110,6 +110,7 @@ irelay: usage: irelay push <REF> | irelay pull <REF>
 irelay: DOCKER_MIRROR_REP is required
 irelay: invalid DOCKER_MIRROR_REP: <value>
 irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_HOST: <value>
+irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_DIGEST: <value>
 irelay: invalid reference: <value>
 irelay: mirror tag too long: <len> > 128
 irelay: docker pull failed: <ref>
@@ -156,8 +157,8 @@ irelay: docker push failed: <ref>
 
 ## 9. 一致性验收
 
-- 以同一份用例表驱动 sh 与 bat；对每个用例分别比较 stdout、stderr、退出码，必须逐字节相同。
-- 用例至少覆盖：归一化（默认 registry / `library/` / `latest`）、大小写、端口、IPv4、IPv6、digest、五个转义字符、长度边界（128 / 129）、两种 CANON 模式、全部失败分支。
+- 以同一份用例表驱动 sh 与 bat；对每个用例分别比较 stdout、stderr、退出码。比较前**只**把 `\r\n` 折算为 `\n`（cmd 的 `echo` 天然输出 CRLF）；不删除孤立的 `\r`、不折叠空白、不改大小写、不替换路径分隔符。折算后必须逐字节相同。
+- 用例至少覆盖：归一化（默认 registry / `library/` / `latest`）、大小写、端口、IPv4、IPv6、digest、六个转义字符、长度边界（127 / 128 / 129）、两种 CANON 模式、全部失败分支。
 
 ## 10. 部署（远端补货）
 
@@ -172,7 +173,7 @@ irelay: docker push failed: <ref>
 
 以下为对本文的独立评审（Oracle）结论，实现阶段必须处理：
 
-- **运行期输出行尾**：cmd 的 `echo` 产生 CRLF，sh 产生 LF，与 9 的"逐字节相同"直接冲突 → 必须规定运行期输出统一为 LF。
+- **运行期输出行尾**：cmd 的 `echo` 产生 CRLF，sh 产生 LF。**已定**：按平台习惯输出（`.bat` 为 CRLF，sh 为 LF），一致性以 §9 的 `\r\n`→`\n` 折算后比较为准。
 - **外部命令 stdout**：`docker` / `ssh` 的 stdout 必须重定向到 stderr，否则 6 的"stdout 恰好一行"失效（ssh 补货腿会带出远端的 `MIRROR_TAG=` 行）。
 - **`DOCKER_MIRROR_REP` 判定规则**：需明确段数、是否含显式 registry、是否允许端口、大小写是否归一、何时报 `invalid DOCKER_MIRROR_REP`。
 - **其他**：校验顺序、补货失败/重试耗尽的稳定错误文本、`PATH` 是否包含补出的 `library/`、64-hex 拒绝的作用域、255 长度是否包含 domain、`--help` 行为、sh 侧用 dash 执行（Git Bash 的 bash 会掩盖不兼容）。
