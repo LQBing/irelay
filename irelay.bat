@@ -57,10 +57,12 @@ if "%SUB%"=="pull" goto subok
 goto usage
 
 :subok
-if "%~1"=="" goto usage
+set "ARGREF=%1"
+if not defined ARGREF goto usage
 set "IR_REF=%~1"
 shift
-if not "%~1"=="" goto usage
+set "ARG2=%1"
+if defined ARG2 goto usage
 
 rem ---- frozen validation order, parsers and tag encoding ----------------
 rem One helper call. META = "<normalized-REP>|<escaped-tag>|<NAME:TAG>";
