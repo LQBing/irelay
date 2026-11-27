@@ -5,7 +5,8 @@
 # function-scoped variables, no arrays, no ANSI-C quoting, no substring
 # slicing). LF line endings. See docs/SPEC.md and docs/irelay-design.md.
 #
-# This file currently implements CLI dispatch and reference parsing. A valid
+# This file currently implements CLI dispatch, reference parsing, CANON
+# composition, tag escaping and the 128-character length rule. A valid
 # reference is accepted silently (exit 0); the docker push/pull pipelines and
 # the single MIRROR_TAG stdout line arrive in later todos. Every invalid
 # reference exits 1 with a frozen message, writes zero bytes to stdout and
@@ -42,6 +43,12 @@ invalid_ref() {
 invalid_switch() {
     # $1 = variable name, $2 = offending value
     printf 'irelay: invalid %s: %s\n' "$1" "$2" >&2
+    exit 1
+}
+
+tag_too_long() {
+    # $1 = UN-truncated encoded length (never the shortened one)
+    printf 'irelay: mirror tag too long: %s > 128\n' "$1" >&2
     exit 1
 }
 
@@ -302,6 +309,82 @@ parse_ref() {
     IR_HAS_DIGEST=$pr_has_digest
 }
 
+# ---- canonical-tag encoding -----------------------------------------------
+
+# escape_canon STRING -- encode STRING into a Docker-tag-safe body on stdout.
+#   '_' -> '__'   '/' -> '_s'   ':' -> '_c'
+#   '[' -> '_b'   ']' -> '_e'   '@' -> '_a'
+# Everything else is copied unchanged. The walk is one character at a time, so
+# a literal '_' is always expanded to '__' and never re-read as the introducer
+# of a following escape -- that is what keeps the mapping injective
+# (a_b/c -> a__b_sc, a/b_c -> a_sb__c) instead of colliding.
+escape_canon() {
+    ec_in=$1
+    ec_out=''
+    while [ -n "$ec_in" ]; do
+        ec_c=${ec_in%"${ec_in#?}"}
+        ec_in=${ec_in#?}
+        case "$ec_c" in
+            _)   ec_out="${ec_out}__" ;;
+            /)   ec_out="${ec_out}_s" ;;
+            :)   ec_out="${ec_out}_c" ;;
+            '[') ec_out="${ec_out}_b" ;;
+            ']') ec_out="${ec_out}_e" ;;
+            @)   ec_out="${ec_out}_a" ;;
+            *)   ec_out="${ec_out}${ec_c}" ;;
+        esac
+    done
+    printf '%s' "$ec_out"
+}
+
+# build_mirror REP -- compose CANON from the parsed reference and the switches,
+# escape it, apply the 128-character rule, and store the result for the docker
+# pipeline. Prints nothing.
+#   IR_MIRROR_TAG = final tag body (digest hex shortened only when allowed)
+#   IR_MIRROR     = REP:<IR_MIRROR_TAG>
+# Reads IR_DOMAIN, IR_PATH, IR_TAG, IR_DIGEST, IR_HAS_DIGEST, ir_host_switch
+# and ir_digest_switch. Exits 1 through tag_too_long when 128 cannot be met.
+build_mirror() {
+    bm_rep=$1
+
+    if [ "$ir_host_switch" = 1 ]; then
+        bm_body=$IR_DOMAIN/$IR_PATH:$IR_TAG
+    else
+        bm_body=$IR_PATH:$IR_TAG
+    fi
+
+    # A digest is encoded only when the input carried '@' AND the switch is 1;
+    # switch 1 without a digest appends nothing at all.
+    bm_digest=''
+    if [ "$IR_HAS_DIGEST" = 1 ] && [ "$ir_digest_switch" = 1 ]; then
+        bm_digest="@sha256:$IR_DIGEST"
+    fi
+
+    bm_tag=$(escape_canon "$bm_body$bm_digest")
+    bm_len=${#bm_tag}
+
+    if [ "$bm_len" -gt 128 ]; then
+        # The only characters that may be dropped are digest hex, and they sit
+        # at the tail of the escaped CANON (hex is copied verbatim). Shrink
+        # until exactly 128 but never below 12 hex chars (48 bit).
+        if [ "$ir_digest_switch" != 1 ] || [ "$IR_HAS_DIGEST" != 1 ]; then
+            tag_too_long "$bm_len"
+        fi
+        bm_need=$(( bm_len - 128 ))
+        bm_hex_left=$(( ${#IR_DIGEST} - bm_need ))
+        if [ "$bm_hex_left" -lt 12 ]; then
+            tag_too_long "$bm_len"
+        fi
+        while [ "$bm_need" -gt 0 ]; do
+            bm_tag=${bm_tag%?}
+            bm_need=$(( bm_need - 1 ))
+        done
+    fi
+
+    IR_MIRROR_TAG=$bm_tag
+    IR_MIRROR=$bm_rep:$IR_MIRROR_TAG
+}
+
 # ---- entry point ----------------------------------------------------------
 
 main() {
@@ -314,8 +397,8 @@ main() {
     esac
     if [ "$#" -ne 1 ]; then usage_error; fi
 
-    # Switch validation is limited to "unset/empty or 0/1" for now; length and
-    # CANON composition belong to a later todo.
+    # Switch validation is limited to "unset/empty or 0/1" for now; DOCKER_MIRROR_REP
+    # validation and the frozen failure order belong to a later todo.
     ir_host_switch=${DOCKER_MIRROR_TAG_INCLUDE_HOST:-}
     case "$ir_host_switch" in
         ''|0) : ;;
@@ -330,8 +413,9 @@ main() {
     esac
 
     parse_ref "$1"
+    build_mirror "${DOCKER_MIRROR_REP:-}"
 
-    # Placeholder for a valid reference: print nothing and exit 0. The
+    # Placeholder for a valid, short reference: print nothing and exit 0. The
     # docker push/pull pipelines (and the one MIRROR_TAG stdout line) are
     # added in later todos.
     exit 0

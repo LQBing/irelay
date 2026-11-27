@@ -13,3 +13,5 @@ parse-reject-leading-dash	both	push -h	DOCKER_MIRROR_REP=registry.example.com/ns
 parse-reject-illegal-separator	both	push registry.example.com/ns/im+g:1	DOCKER_MIRROR_REP=registry.example.com/ns/img	1	-	irelay: invalid reference: registry.example.com/ns/im+g:1\n	-
 parse-reject-empty-path	both	push registry.example.com/	DOCKER_MIRROR_REP=registry.example.com/ns/img	1	-	irelay: invalid reference: registry.example.com/\n	-
 parse-reject-hostile-value	both	push a$b`c*d:1	DOCKER_MIRROR_REP=registry.example.com/ns/img	1	-	irelay: invalid reference: a$b`c*d:1\n	-
+len-reject-129-nodigest	both	push ns/img:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	DOCKER_MIRROR_REP=registry.example.com/ns/img	1	-	irelay: mirror tag too long: 129 > 128\n	-
+len-reject-digest-floor	both	push ns/img:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef	DOCKER_MIRROR_REP=registry.example.com/ns/img DOCKER_MIRROR_TAG_INCLUDE_DIGEST=1	1	-	irelay: mirror tag too long: 181 > 128\n	-
