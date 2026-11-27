@@ -28,6 +28,15 @@ const RUN_ROOT = path.join(TMP, 'run');
 const CASES_FILE = path.join(HERE, 'cases.tsv');
 const COLUMNS = ['id', 'impl', 'argv', 'env', 'expect_exit', 'expect_stdout', 'expect_stderr', 'expect_log'];
 const LEG_TIMEOUT_MS = 120000;
+// Every case must observe only its own environment; anything left over from
+// the parent process would let e.g. a rep-missing row inherit DOCKER_MIRROR_REP
+// and silently pass. These are deleted before a case's variables are applied.
+const ISOLATED_ENV = [
+  'DOCKER_MIRROR_REP',
+  'DOCKER_TRANSPORT_SERVER_HOST',
+  'DOCKER_MIRROR_TAG_INCLUDE_HOST',
+  'DOCKER_MIRROR_TAG_INCLUDE_DIGEST',
+];
 
 function fail(msg) {
   process.stderr.write(`${msg}\n`);
@@ -221,6 +230,7 @@ function writeShLauncher(c, logWsl) {
 
   const lines = [];
   lines.push(`cd '${quoteShell(repoWsl)}'`);
+  lines.push(`unset ${ISOLATED_ENV.join(' ')}`);
   for (const [name, value] of c.env) lines.push(`export ${name}='${quoteShell(value)}'`);
   lines.push("export LC_ALL='C'");
   lines.push(`export DOCKER_LOG='${quoteShell(logWsl)}'`);
@@ -275,6 +285,7 @@ function runBat(c) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === 'path') delete env[key];
+    if (ISOLATED_ENV.includes(key.toUpperCase())) delete env[key];
   }
   const shim = path.join(REPO, 'tests', 'shim');
   const inherited = process.env.Path ?? process.env.PATH ?? '';

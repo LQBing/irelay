@@ -5,12 +5,13 @@
 # function-scoped variables, no arrays, no ANSI-C quoting, no substring
 # slicing). LF line endings. See docs/SPEC.md and docs/irelay-design.md.
 #
-# This file currently implements CLI dispatch, reference parsing, CANON
-# composition, tag escaping and the 128-character length rule. A valid
-# reference is accepted silently (exit 0); the docker push/pull pipelines and
-# the single MIRROR_TAG stdout line arrive in later todos. Every invalid
-# reference exits 1 with a frozen message, writes zero bytes to stdout and
-# never invokes docker.
+# This file currently implements CLI dispatch, the frozen validation order,
+# environment validation (both tag switches and DOCKER_MIRROR_REP), reference
+# parsing, CANON composition, tag escaping and the 128-character length rule.
+# A valid reference is accepted silently (exit 0); the docker push/pull
+# pipelines and the single MIRROR_TAG stdout line arrive in later todos. Every
+# controlled failure exits 1 with a frozen message, writes zero bytes to stdout
+# and never invokes docker.
 #
 # CRITICAL: `Foo/bar:1` is a LEGAL reference. docker's splitDockerDomain treats
 # a first slash-separated element that is not all-lowercase as the registry
@@ -43,6 +44,17 @@ invalid_ref() {
 invalid_switch() {
     # $1 = variable name, $2 = offending value
     printf 'irelay: invalid %s: %s\n' "$1" "$2" >&2
+    exit 1
+}
+
+rep_required() {
+    printf 'irelay: DOCKER_MIRROR_REP is required\n' >&2
+    exit 1
+}
+
+invalid_rep() {
+    # Echo the offending REP literally, original case preserved.
+    printf 'irelay: invalid DOCKER_MIRROR_REP: %s\n' "$1" >&2
     exit 1
 }
 
@@ -309,6 +321,69 @@ parse_ref() {
     IR_HAS_DIGEST=$pr_has_digest
 }
 
+# ---- relay repository validation ------------------------------------------
+
+# validate_rep REP
+# Grammar: <registry>/<ns>/.../<image>, at least three slash-separated
+# segments. The first segment is the registry (contains '.' or ':', or equals
+# "localhost") and is ASCII-lowercased (A-Z only). The remaining segments obey
+# the reference parser's repository path rules: already lowercase, non-empty,
+# valid_component. No tag in the last segment and no digest anywhere.
+# On success sets IR_REP to the lowercased-registry form. On failure exits 1
+# through rep_required/invalid_rep (never returns).
+validate_rep() {
+    vr_rep=$1
+    [ -n "$vr_rep" ] || rep_required
+
+    case "$vr_rep" in
+        *@*) invalid_rep "$vr_rep" ;;
+    esac
+
+    case "$vr_rep" in
+        */*) vr_first=${vr_rep%%/*}; vr_rest=${vr_rep#*/} ;;
+        *)   invalid_rep "$vr_rep" ;;
+    esac
+
+    case "$vr_first" in
+        *.*|*:*|localhost) : ;;
+        *) invalid_rep "$vr_rep" ;;
+    esac
+
+    # A ':' in the last path segment can only be a tag separator: a registry
+    # port colon lives in the first segment.
+    vr_last=${vr_rest##*/}
+    case "$vr_last" in
+        *:*) invalid_rep "$vr_rep" ;;
+    esac
+
+    # At least three segments overall means at least two after the registry.
+    case "$vr_rest" in
+        */*) : ;;
+        *)   invalid_rep "$vr_rep" ;;
+    esac
+
+    vr_registry=$(printf '%s' "$vr_first" | tr 'A-Z' 'a-z')
+    valid_domain "$vr_registry" || invalid_rep "$vr_rep"
+
+    case "$vr_rest" in
+        *[A-Z]*) invalid_rep "$vr_rep" ;;
+    esac
+    vr_tail=$vr_rest
+    while [ -n "$vr_tail" ]; do
+        case "$vr_tail" in
+            */*) vr_comp=${vr_tail%%/*}; vr_tail=${vr_tail#*/} ;;
+            *)   vr_comp=$vr_tail; vr_tail='' ;;
+        esac
+        [ -n "$vr_comp" ] || invalid_rep "$vr_rep"
+        valid_component "$vr_comp" || invalid_rep "$vr_rep"
+    done
+
+    vr_len=$(( ${#vr_registry} + 1 + ${#vr_rest} ))
+    if [ "$vr_len" -gt 255 ]; then invalid_rep "$vr_rep"; fi
+
+    IR_REP=$vr_registry/$vr_rest
+}
+
 # ---- canonical-tag encoding -----------------------------------------------
 
 # escape_canon STRING -- encode STRING into a Docker-tag-safe body on stdout.
@@ -388,6 +463,12 @@ build_mirror() {
 # ---- entry point ----------------------------------------------------------
 
 main() {
+    # Frozen validation order; the first failure wins and nothing below runs:
+    #   1 argument count / subcommand, 2 HOST switch, 3 DIGEST switch,
+    #   4 DOCKER_MIRROR_REP presence, 5 DOCKER_MIRROR_REP syntax,
+    #   6 REF parse, 7 encoded length (build_mirror).
+    # Only push/pull are subcommands; -h/--help land in the unknown-subcommand
+    # branch, while `push -h` reaches the parser as an invalid reference.
     if [ "$#" -lt 1 ]; then usage_error; fi
     ir_sub=$1
     shift
@@ -397,23 +478,22 @@ main() {
     esac
     if [ "$#" -ne 1 ]; then usage_error; fi
 
-    # Switch validation is limited to "unset/empty or 0/1" for now; DOCKER_MIRROR_REP
-    # validation and the frozen failure order belong to a later todo.
     ir_host_switch=${DOCKER_MIRROR_TAG_INCLUDE_HOST:-}
     case "$ir_host_switch" in
-        ''|0) : ;;
+        ''|0) ir_host_switch=0 ;;
         1) : ;;
         *) invalid_switch DOCKER_MIRROR_TAG_INCLUDE_HOST "$ir_host_switch" ;;
     esac
     ir_digest_switch=${DOCKER_MIRROR_TAG_INCLUDE_DIGEST:-}
     case "$ir_digest_switch" in
-        ''|0) : ;;
+        ''|0) ir_digest_switch=0 ;;
         1) : ;;
         *) invalid_switch DOCKER_MIRROR_TAG_INCLUDE_DIGEST "$ir_digest_switch" ;;
     esac
 
+    validate_rep "${DOCKER_MIRROR_REP:-}"
     parse_ref "$1"
-    build_mirror "${DOCKER_MIRROR_REP:-}"
+    build_mirror "$IR_REP"
 
     # Placeholder for a valid, short reference: print nothing and exit 0. The
     # docker push/pull pipelines (and the one MIRROR_TAG stdout line) are

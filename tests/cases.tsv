@@ -15,3 +15,14 @@ parse-reject-empty-path	both	push registry.example.com/	DOCKER_MIRROR_REP=regist
 parse-reject-hostile-value	both	push a$b`c*d:1	DOCKER_MIRROR_REP=registry.example.com/ns/img	1	-	irelay: invalid reference: a$b`c*d:1\n	-
 len-reject-129-nodigest	both	push ns/img:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	DOCKER_MIRROR_REP=registry.example.com/ns/img	1	-	irelay: mirror tag too long: 129 > 128\n	-
 len-reject-digest-floor	both	push ns/img:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef	DOCKER_MIRROR_REP=registry.example.com/ns/img DOCKER_MIRROR_TAG_INCLUDE_DIGEST=1	1	-	irelay: mirror tag too long: 181 > 128\n	-
+cli-unknown-subcommand	both	-h	-	1	-	irelay: usage: irelay push <REF> | irelay pull <REF>\n	-
+cli-two-args	both	push alpine extra	DOCKER_MIRROR_REP=registry.example.com/ns/img	1	-	irelay: usage: irelay push <REF> | irelay pull <REF>\n	-
+env-bad-host	both	push alpine	DOCKER_MIRROR_REP=registry.example.com/ns/img DOCKER_MIRROR_TAG_INCLUDE_HOST=2	1	-	irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_HOST: 2\n	-
+env-bad-digest	both	push alpine	DOCKER_MIRROR_REP=registry.example.com/ns/img DOCKER_MIRROR_TAG_INCLUDE_DIGEST=x	1	-	irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_DIGEST: x\n	-
+env-empty-host	both	push alpine	DOCKER_MIRROR_REP=registry.example.com/ns/img DOCKER_MIRROR_TAG_INCLUDE_HOST=	0	-	-	-
+rep-missing	both	push alpine	-	1	-	irelay: DOCKER_MIRROR_REP is required\n	-
+rep-two-segments	both	push alpine	DOCKER_MIRROR_REP=registry.example.com/img	1	-	irelay: invalid DOCKER_MIRROR_REP: registry.example.com/img\n	-
+rep-with-tag	both	push alpine	DOCKER_MIRROR_REP=registry.example.com/ns/img:1	1	-	irelay: invalid DOCKER_MIRROR_REP: registry.example.com/ns/img:1\n	-
+rep-no-registry	both	push alpine	DOCKER_MIRROR_REP=ns/img	1	-	irelay: invalid DOCKER_MIRROR_REP: ns/img\n	-
+rep-uppercase-registry	both	push alpine	DOCKER_MIRROR_REP=Registry.Example.com/ns/img	0	-	-	-
+cli-order-host-before-ref	both	push registry.example.com/Foo/bar:1	DOCKER_MIRROR_REP=registry.example.com/ns/img DOCKER_MIRROR_TAG_INCLUDE_HOST=9	1	-	irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_HOST: 9\n	-
