@@ -36,7 +36,79 @@ const ISOLATED_ENV = [
   'DOCKER_TRANSPORT_SERVER_HOST',
   'DOCKER_MIRROR_TAG_INCLUDE_HOST',
   'DOCKER_MIRROR_TAG_INCLUDE_DIGEST',
+  'IRELAY_CONFIG',
 ];
+
+// Config-fixture tokens. Cases refer to a config path by token (@CFG_*@) in
+// their env and/or expectation cells; the runner expands each token to a
+// per-leg absolute path (Windows for the bat leg, /mnt/... for the sh leg).
+// Every row that does not name its own IRELAY_CONFIG gets @CFG_EMPTY@, an
+// empty file that exists, so the suite never reads the developer's real
+// config. Content is written at run time so CRLF fixtures stay byte-exact.
+const FIXTURE_TOKENS = {
+  '@CFG_EMPTY@': { path: 'empty.cfg', content: '' },
+  '@CFG_REP@': { path: 'rep.cfg', content: 'DOCKER_MIRROR_REP=registry.example.com/ns/img\n' },
+  '@CFG_REP_ALT@': { path: 'rep_alt.cfg', content: 'DOCKER_MIRROR_REP=registry.example.com/alt/img\n' },
+  '@CFG_UNKNOWN@': {
+    path: 'unknown.cfg',
+    content: '# a comment line\n\nUNKNOWN_KEY=ignored\n   \nDOCKER_MIRROR_REP=registry.example.com/ns/img\n',
+  },
+  '@CFG_CRLF@': {
+    path: 'crlf.cfg',
+    content: 'DOCKER_MIRROR_REP=registry.example.com/ns/img\r\nDOCKER_MIRROR_TAG_INCLUDE_HOST=0\r\n',
+  },
+  '@CFG_BADSWITCH@': {
+    path: 'badswitch.cfg',
+    content: 'DOCKER_MIRROR_REP=registry.example.com/ns/img\nDOCKER_MIRROR_TAG_INCLUDE_HOST=2\n',
+  },
+  '@CFGDIR@': { path: 'cfgdir', dir: true },
+  '@CFG_MISSING@': { path: 'missing.cfg', missing: true },
+};
+const FIXTURE_ROOT = path.join(RUN_ROOT, 'fixtures');
+const DEFAULT_CONFIG_TOKEN = '@CFG_EMPTY@';
+
+function fixtureWinPath(token) {
+  return path.join(FIXTURE_ROOT, FIXTURE_TOKENS[token].path);
+}
+
+function createFixtures() {
+  fs.mkdirSync(FIXTURE_ROOT, { recursive: true });
+  for (const [, spec] of Object.entries(FIXTURE_TOKENS)) {
+    const target = path.join(FIXTURE_ROOT, spec.path);
+    if (spec.dir) fs.mkdirSync(target, { recursive: true });
+    else if (spec.missing) continue;
+    else fs.writeFileSync(target, spec.content, 'utf8');
+  }
+}
+
+// expandTokens replaces every @CFG_*@ token with the per-leg absolute path.
+function expandTokens(text, leg) {
+  let out = text;
+  for (const token of Object.keys(FIXTURE_TOKENS)) {
+    if (!out.includes(token)) continue;
+    const win = fixtureWinPath(token);
+    out = out.split(token).join(leg === 'sh' ? toWsl(win) : win);
+  }
+  return out;
+}
+
+// effectiveEnv adds the default empty config when the row does not name one.
+function effectiveEnv(envPairs) {
+  if (envPairs.some(([name]) => name === 'IRELAY_CONFIG')) return envPairs;
+  return [['IRELAY_CONFIG', DEFAULT_CONFIG_TOKEN], ...envPairs];
+}
+
+function expandEnv(envPairs, leg) {
+  return effectiveEnv(envPairs).map(([name, value]) => [name, expandTokens(value, leg)]);
+}
+
+function expandExpected(c, leg) {
+  return {
+    expectStdout: expandTokens(c.expectStdout, leg),
+    expectStderr: expandTokens(c.expectStderr, leg),
+    expectLog: expandTokens(c.expectLog, leg),
+  };
+}
 
 function fail(msg) {
   process.stderr.write(`${msg}\n`);
@@ -222,8 +294,8 @@ function firstDiff(expected, actual) {
 
 // ---- sh leg --------------------------------------------------------------
 
-function writeShLauncher(c, logWsl) {
-  const dir = path.join(RUN_ROOT, c.id);
+function writeShLauncher(id, argv, env, logWsl) {
+  const dir = path.join(RUN_ROOT, id);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, 'run.sh');
   const repoWsl = toWsl(REPO);
@@ -231,12 +303,12 @@ function writeShLauncher(c, logWsl) {
   const lines = [];
   lines.push(`cd '${quoteShell(repoWsl)}'`);
   lines.push(`unset ${ISOLATED_ENV.join(' ')}`);
-  for (const [name, value] of c.env) lines.push(`export ${name}='${quoteShell(value)}'`);
+  for (const [name, value] of env) lines.push(`export ${name}='${quoteShell(value)}'`);
   lines.push("export LC_ALL='C'");
   lines.push(`export DOCKER_LOG='${quoteShell(logWsl)}'`);
   lines.push(`PATH='${quoteShell(repoWsl)}/tests/shim':$PATH`);
   lines.push(`chmod +x '${quoteShell(repoWsl)}'/tests/shim/docker '${quoteShell(repoWsl)}'/tests/shim/ssh 2>/dev/null || true`);
-  const args = c.argv.map((a) => `'${quoteShell(a)}'`).join(' ');
+  const args = argv.map((a) => `'${quoteShell(a)}'`).join(' ');
   lines.push(`exec dash ./irelay.sh${args ? ' ' + args : ''}`);
 
   const body = lines.join('\n') + '\n';
@@ -261,7 +333,9 @@ function runSh(c) {
   fs.rmSync(logWin, { force: true });
   fs.rmSync(`${logWin}.once`, { force: true });
 
-  const script = writeShLauncher(c, toWsl(logWin));
+  const argv = c.argv.map((a) => expandTokens(a, 'sh'));
+  const env = expandEnv(c.env, 'sh');
+  const script = writeShLauncher(c.id, argv, env, toWsl(logWin));
   if (!fs.existsSync(path.join(REPO, 'irelay.sh'))) return { missing: 'irelay.sh' };
 
   const result = spawnSync('wsl', ['-e', 'dash', toWsl(script)], {
@@ -290,10 +364,11 @@ function runBat(c) {
   const shim = path.join(REPO, 'tests', 'shim');
   const inherited = process.env.Path ?? process.env.PATH ?? '';
   env.Path = inherited ? `${shim};${inherited}` : shim;
-  for (const [name, value] of c.env) env[name] = value;
+  for (const [name, value] of expandEnv(c.env, 'bat')) env[name] = value;
   env.DOCKER_LOG = logWin;
 
-  const result = spawnSync('cmd.exe', ['/c', bat, ...c.argv], {
+  const argv = c.argv.map((a) => expandTokens(a, 'bat'));
+  const result = spawnSync('cmd.exe', ['/c', bat, ...argv], {
     cwd: REPO,
     env,
     timeout: LEG_TIMEOUT_MS,
@@ -309,18 +384,19 @@ function compareLeg(c, leg, res) {
   if (res.missing) return [`${leg}: missing implementation file ${res.missing}`];
   if (res.error) return [`${leg}: ${res.error}`];
 
+  const expected = expandExpected(c, leg);
   const problems = [];
   if (res.exit !== c.expectExit) problems.push(`${leg}: exit ${res.exit} != ${c.expectExit}`);
 
-  const wantOut = normalize(c.expectStdout);
+  const wantOut = normalize(expected.expectStdout);
   const gotOut = normalize(res.stdout);
   if (gotOut !== wantOut) problems.push(`${leg}: stdout ${firstDiff(wantOut, gotOut)}`);
 
-  const wantErr = normalize(c.expectStderr);
+  const wantErr = normalize(expected.expectStderr);
   const gotErr = normalize(res.stderr);
   if (gotErr !== wantErr) problems.push(`${leg}: stderr ${firstDiff(wantErr, gotErr)}`);
 
-  const wantLog = normalize(c.expectLog);
+  const wantLog = normalize(expected.expectLog);
   const gotLog = normalize(res.log);
   if (gotLog !== wantLog) problems.push(`${leg}: log ${firstDiff(wantLog, gotLog)}`);
 
@@ -339,6 +415,10 @@ function compareLegs(sh, bat) {
     if (a !== b) problems.push(`cross: ${name} sh != bat (${firstDiff(a, b)})`);
   }
   return problems;
+}
+
+function hasFixtureTokens(text) {
+  return Object.keys(FIXTURE_TOKENS).some((token) => text.includes(token));
 }
 
 function runCase(c) {
@@ -360,8 +440,14 @@ function runCase(c) {
     problems.push(...compareLeg(c, 'bat', bat));
   }
   if (wantSh && wantBat) {
+    // Cross-comparison demands identical bytes after CRLF folding. A row whose
+    // expectations embed a fixture path is inherently platform-specific (a WSL
+    // /mnt path vs a Windows drive path), so its per-leg expectations were
+    // already checked exactly above; cross-comparing those paths is meaningless.
+    const platformSpecific =
+      hasFixtureTokens(c.expectStdout) || hasFixtureTokens(c.expectStderr) || hasFixtureTokens(c.expectLog);
     const clean = sh && bat && !sh.missing && !sh.error && !bat.missing && !bat.error;
-    if (clean) problems.push(...compareLegs(sh, bat));
+    if (clean && !platformSpecific) problems.push(...compareLegs(sh, bat));
   }
   return { id: c.id, impl: c.impl, problems };
 }
@@ -407,6 +493,7 @@ if (opts.impl !== 'both') {
 
 fs.rmSync(RUN_ROOT, { recursive: true, force: true });
 fs.mkdirSync(RUN_ROOT, { recursive: true });
+createFixtures();
 
 let rows;
 try {

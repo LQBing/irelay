@@ -36,3 +36,5 @@ exit. Only the exit code / message differ where noted.
   variable, uppercase-hex digests, IPv6+port, `host:port/path`, uppercase tags,
   IPv4, NAME > 255, `--help`/`-h`, the two-fault ordering rows and duplicate
   push idempotence) is a normal `impl=both` row in `tests/cases.tsv`.
+
+- tests/run.mjs now also injects a per-case IRELAY_CONFIG fixture. Rows whose expectations embed a fixture path (for example the cannot-read-config message with @CFGDIR@) are inherently platform-specific (a WSL /mnt path vs a Windows drive path), so the runner verifies them per leg and skips the cross-leg byte comparison for those rows only; every other row stays byte-equal after CRLF folding.

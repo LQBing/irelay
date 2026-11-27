@@ -81,6 +81,83 @@ push_failed() {
     exit 1
 }
 
+cannot_read_config() {
+    # $1 = config path: missing is not an error, but a path that exists and
+    # cannot be read (e.g. a directory) is a controlled failure.
+    printf 'irelay: cannot read config: %s\n' "$1" >&2
+    exit 1
+}
+
+# ---- config file resolution ----------------------------------------------
+# Precedence per setting: non-empty environment variable > config file >
+# default. An EMPTY environment value counts as unset (it falls through to the
+# config file, then to the default), which keeps behaviour identical when no
+# config file exists and avoids an sh/cmd divergence (cmd cannot portably
+# represent a defined-but-empty variable). The config file is PARSED, never
+# sourced or eval'd.
+
+# trim_spaces STRING -> STRING on stdout with leading and trailing ASCII spaces
+# (0x20 only) removed.
+trim_spaces() {
+    ts_in=$1
+    while [ "${ts_in# }" != "$ts_in" ]; do ts_in=${ts_in# }; done
+    while [ "${ts_in% }" != "$ts_in" ]; do ts_in=${ts_in% }; done
+    printf '%s' "$ts_in"
+}
+
+# load_config -- read the config file (if any) into cfg_rep / cfg_host /
+# cfg_hsh / cfg_hdg. Path selection: IRELAY_CONFIG when non-empty selects
+# exactly that file; otherwise ${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config,
+# falling back to $HOME/.irelay/config when the former does not exist.
+# Format: one KEY=VALUE per line, split at the FIRST '='; '#'-leading and blank
+# lines ignored; only the four known keys are honoured, unknown keys are
+# silently ignored; a trailing CR is stripped so CRLF works.
+load_config() {
+    cfg_rep=''
+    cfg_host=''
+    cfg_hsh=''
+    cfg_hdg=''
+
+    lc_path=${IRELAY_CONFIG:-}
+    if [ -z "$lc_path" ]; then
+        lc_path="${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config"
+        if [ ! -e "$lc_path" ]; then
+            lc_path="$HOME/.irelay/config"
+        fi
+    fi
+
+    [ -e "$lc_path" ] || return 0
+    if [ -d "$lc_path" ] || [ ! -r "$lc_path" ]; then
+        cannot_read_config "$lc_path"
+    fi
+
+    lc_cr=$(printf '\r')
+    while IFS= read -r lc_line || [ -n "$lc_line" ]; do
+        case "$lc_line" in
+            *"$lc_cr") lc_line=${lc_line%"$lc_cr"} ;;
+        esac
+        lc_line=$(trim_spaces "$lc_line")
+        [ -n "$lc_line" ] || continue
+        case "$lc_line" in
+            '#'*) continue ;;
+        esac
+        case "$lc_line" in
+            *=*) : ;;
+            *) continue ;;
+        esac
+        lc_key=$(trim_spaces "${lc_line%%=*}")
+        lc_val=$(trim_spaces "${lc_line#*=}")
+        case "$lc_key" in
+            DOCKER_MIRROR_REP)                   cfg_rep=$lc_val ;;
+            DOCKER_TRANSPORT_SERVER_HOST)        cfg_host=$lc_val ;;
+            DOCKER_MIRROR_TAG_INCLUDE_HOST)      cfg_hsh=$lc_val ;;
+            DOCKER_MIRROR_TAG_INCLUDE_DIGEST)    cfg_hdg=$lc_val ;;
+            *) : ;;
+        esac
+    done < "$lc_path"
+    return 0
+}
+
 # ---- grammar helpers ------------------------------------------------------
 
 # valid_host HOST -- dot-separated labels, each
@@ -546,16 +623,29 @@ main() {
     #   1 argument count / subcommand, 2 HOST switch, 3 DIGEST switch,
     #   4 DOCKER_MIRROR_REP presence, 5 DOCKER_MIRROR_REP syntax,
     #   6 REF parse, 7 encoded length (build_mirror).
-    # Only push/pull are subcommands; -h/--help land in the unknown-subcommand
-    # branch, while `push -h` reaches the parser as an invalid reference.
+    # Only push/pull/--check are subcommands; -h/--help land in the
+    # unknown-subcommand branch, while `push -h` reaches the parser as an
+    # invalid reference. --check takes no REF and stops after step 5.
     if [ "$#" -lt 1 ]; then usage_error; fi
     ir_sub=$1
     shift
     case "$ir_sub" in
-        push|pull) : ;;
+        push|pull)
+            if [ "$#" -ne 1 ]; then usage_error; fi
+            ;;
+        --check)
+            if [ "$#" -ne 0 ]; then usage_error; fi
+            ;;
         *) usage_error ;;
     esac
-    if [ "$#" -ne 1 ]; then usage_error; fi
+
+    # Resolve settings (environment > config file > default) before any
+    # switch/REP validation so config values go through the same checks.
+    load_config
+    if [ -z "${DOCKER_MIRROR_REP:-}" ]; then DOCKER_MIRROR_REP=$cfg_rep; fi
+    if [ -z "${DOCKER_TRANSPORT_SERVER_HOST:-}" ]; then DOCKER_TRANSPORT_SERVER_HOST=$cfg_host; fi
+    if [ -z "${DOCKER_MIRROR_TAG_INCLUDE_HOST:-}" ]; then DOCKER_MIRROR_TAG_INCLUDE_HOST=$cfg_hsh; fi
+    if [ -z "${DOCKER_MIRROR_TAG_INCLUDE_DIGEST:-}" ]; then DOCKER_MIRROR_TAG_INCLUDE_DIGEST=$cfg_hdg; fi
 
     ir_host_switch=${DOCKER_MIRROR_TAG_INCLUDE_HOST:-}
     case "$ir_host_switch" in
@@ -571,6 +661,14 @@ main() {
     esac
 
     validate_rep "${DOCKER_MIRROR_REP:-}"
+
+    # --check resolves env+config exactly like push/pull, validates both
+    # switches and the REP grammar, then stops: no REF, no docker.
+    if [ "$ir_sub" = --check ]; then
+        printf 'OK\n'
+        exit 0
+    fi
+
     parse_ref "$1"
     build_mirror "$IR_REP"
 

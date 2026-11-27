@@ -8,3 +8,4 @@ tag-too-long	irelay: mirror tag too long: <len> > 128
 pull-failed	irelay: docker pull failed: <ref>
 tag-failed	irelay: docker tag failed: <src> -> <dst>
 push-failed	irelay: docker push failed: <ref>
+config-unreadable	irelay: cannot read config: <path>
