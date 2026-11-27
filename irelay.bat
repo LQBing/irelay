@@ -275,7 +275,7 @@ $ErrorActionPreference = 'Stop'
 function FailMsg([string]$m) { [Console]::Error.WriteLine($m); exit 1 }
 function FailUsage { FailMsg 'irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>' }
 $Keys = @('DOCKER_MIRROR_REP', 'DOCKER_TRANSPORT_SERVER_HOST', 'DOCKER_MIRROR_TAG_INCLUDE_HOST', 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST')
-function Known([string]$k) { foreach ($x in $Keys) { if ($k -ceq $x) { return $true } }; return $false }
+function Known([string]$k) { foreach ($x in $Keys) { if ($k -ieq $x) { return $true } }; return $false }
 function ResolveCfg {
     $p = [Environment]::GetEnvironmentVariable('IRELAY_CONFIG')
     if (-not [string]::IsNullOrEmpty($p)) { return $p }
@@ -324,6 +324,7 @@ function Show {
 }
 function GetOne([string]$key) {
     if (-not (Known $key)) { FailMsg ('irelay: unknown config key: ' + $key) }
+    $key = $key.ToUpperInvariant()
     $c = ReadCfg (ResolveCfg)
     $x = Eff $key $c
     if (-not [string]::IsNullOrEmpty($x[0])) { [Console]::Out.WriteLine($x[0]) }
@@ -441,7 +442,7 @@ function Transform([string]$key, [string]$val, [string[]]$lines) {
             $eq = $t.IndexOf('=')
             if ($eq -ge 0) {
                 $k = $t.Substring(0, $eq).Trim([char]32)
-                if ($k -ceq $key) { $hit = $true }
+                if ($k -ieq $key) { $hit = $true }
             }
         }
         if ($hit) {
@@ -460,6 +461,7 @@ function SetOne([string]$pair) {
     $key = $pair.Substring(0, $eq)
     $val = $pair.Substring($eq + 1)
     if (-not (Known $key)) { FailMsg ('irelay: unknown config key: ' + $key) }
+    $key = $key.ToUpperInvariant()
     $cfg = ResolveCfg
     $exists = Test-Path -LiteralPath $cfg
     if ($exists -and (Test-Path -LiteralPath $cfg -PathType Container)) { FailMsg ('irelay: cannot read config: ' + $cfg) }

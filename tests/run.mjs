@@ -73,6 +73,10 @@ const FIXTURE_TOKENS = {
     path: 'badswitch.cfg',
     content: 'DOCKER_MIRROR_REP=registry.example.com/ns/img\nDOCKER_MIRROR_TAG_INCLUDE_HOST=2\n',
   },
+  '@CFG_LOWER@': {
+    path: 'lower.cfg',
+    content: 'docker_mirror_rep=registry.example.com/ns/img\ndocker_mirror_tag_include_host=0\n',
+  },
   '@CFGDIR@': { path: 'cfgdir', dir: true },
   '@CFG_MISSING@': { path: 'missing.cfg', missing: true },
 };

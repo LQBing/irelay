@@ -125,8 +125,8 @@ trim_spaces() {
 # exactly that file; otherwise ${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config,
 # falling back to $HOME/.irelay/config when the former does not exist.
 # Format: one KEY=VALUE per line, split at the FIRST '='; '#'-leading and blank
-# lines ignored; only the four known keys are honoured, unknown keys are
-# silently ignored; a trailing CR is stripped so CRLF works.
+# lines ignored; only the four known keys are honoured (case-insensitively),
+# unknown keys are silently ignored; a trailing CR is stripped so CRLF works.
 # resolve_config_path -- set rc_resolved to the path used by `config path` and
 # by config init/set/unset. Selection matches install.sh's resolve_config: a
 # non-empty IRELAY_CONFIG wins, otherwise the XDG path, falling back to the
@@ -174,11 +174,12 @@ load_config() {
         esac
         lc_key=$(trim_spaces "${lc_line%%=*}")
         lc_val=$(trim_spaces "${lc_line#*=}")
-        case "$lc_key" in
-            DOCKER_MIRROR_REP)                   cfg_rep=$lc_val ;;
-            DOCKER_TRANSPORT_SERVER_HOST)        cfg_host=$lc_val ;;
-            DOCKER_MIRROR_TAG_INCLUDE_HOST)      cfg_hsh=$lc_val ;;
-            DOCKER_MIRROR_TAG_INCLUDE_DIGEST)    cfg_hdg=$lc_val ;;
+        lc_key_lc=$(printf '%s' "$lc_key" | tr 'A-Z' 'a-z')
+        case "$lc_key_lc" in
+            docker_mirror_rep)                cfg_rep=$lc_val ;;
+            docker_transport_server_host)     cfg_host=$lc_val ;;
+            docker_mirror_tag_include_host)   cfg_hsh=$lc_val ;;
+            docker_mirror_tag_include_digest) cfg_hdg=$lc_val ;;
             *) : ;;
         esac
     done < "$lc_path"
@@ -192,8 +193,9 @@ load_config() {
 # grammar and frozen messages apply.
 
 config_key_known() {
-    case "$1" in
-        DOCKER_MIRROR_REP|DOCKER_TRANSPORT_SERVER_HOST|DOCKER_MIRROR_TAG_INCLUDE_HOST|DOCKER_MIRROR_TAG_INCLUDE_DIGEST)
+    ckk=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+    case "$ckk" in
+        docker_mirror_rep|docker_transport_server_host|docker_mirror_tag_include_host|docker_mirror_tag_include_digest)
             return 0 ;;
     esac
     return 1
@@ -250,6 +252,7 @@ config_cmd_path() {
 config_cmd_get() {
     cg_key=$1
     config_key_known "$cg_key" || unknown_config_key "$cg_key"
+    cg_key=$(printf '%s' "$cg_key" | tr 'a-z' 'A-Z')
     load_config
     case "$cg_key" in
         DOCKER_MIRROR_REP)                effective_value DOCKER_MIRROR_REP "$cfg_rep" ;;
@@ -370,6 +373,7 @@ config_cmd_set() {
     cst_key=${cst_arg%%=*}
     cst_val=${cst_arg#*=}
     config_key_known "$cst_key" || unknown_config_key "$cst_key"
+    cst_key=$(printf '%s' "$cst_key" | tr 'a-z' 'A-Z')
 
     resolve_config_path
     cst_path=$rc_resolved
@@ -406,7 +410,7 @@ config_cmd_set() {
                     if (eq > 0) {
                         k = substr(t, 1, eq - 1)
                         sub(/^ +/, "", k); sub(/ +$/, "", k)
-                        if (k == key) hit = 1
+                        if (tolower(k) == tolower(key)) hit = 1
                     }
                 }
                 if (hit) {

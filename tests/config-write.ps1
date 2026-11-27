@@ -220,6 +220,21 @@ try {
 
     # ---- 15. no temp files left behind after the new write paths
     AssertNoLeftovers 'no temp files left behind after arity/backslash writes'
+
+    # ---- 16. config keys are case-insensitive; set writes canonical UPPERCASE
+    WriteConfigText $Cfg ('DOCKER_MIRROR_REP=registry.example.com/ns/img' + $NL + 'docker_mirror_tag_include_host=0' + $NL)
+    $r = RunCapture @('config', 'set', 'docker_mirror_tag_include_host=1')
+    AssertEq 'lowercase set exit 0' $r.Exit 0
+    $after = ReadText $Cfg
+    AssertTrue 'lowercase set rewrites to canonical uppercase key' $after.Contains('DOCKER_MIRROR_TAG_INCLUDE_HOST=1' + $NL) $after
+    AssertEq 'lowercase set leaves no lowercase key' ([regex]::Matches($after, '(?m)^docker_mirror_tag_include_host=')).Count 0
+    $r = RunCapture @('config', 'get', 'docker_mirror_rep')
+    AssertEq 'lowercase get returns REP' $r.Out ('registry.example.com/ns/img' + $NL)
+    $r = RunCapture @('config', 'get', 'DOCKER_MIRROR_TAG_INCLUDE_HOST')
+    AssertEq 'uppercase get returns 1' $r.Out ('1' + $NL)
+    $r = RunCapture @('config', 'unset', 'docker_mirror_tag_include_host')
+    AssertEq 'lowercase unset exit 0' $r.Exit 0
+    AssertEq 'lowercase unset removes canonical line' ([regex]::Matches((ReadText $Cfg), '(?m)^DOCKER_MIRROR_TAG_INCLUDE_HOST=')).Count 0
 } finally {
     $env:APPDATA = $SavedAppData
     $env:IRELAY_CONFIG = $SavedConfig

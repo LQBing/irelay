@@ -241,5 +241,19 @@ assert_eq "config without args prints four lines" "$(printf '%s\n' "$OUT_TEXT" |
 leftovers=$(find "$WORK" -name '*.tmp*' -o -name '.irelay-config*' | wc -l | tr -d ' ')
 assert_eq "no temp files left behind after arity/backslash writes" "$leftovers" "0"
 
+# ---- 16. config keys are case-insensitive; set writes canonical UPPERCASE
+printf 'DOCKER_MIRROR_REP=registry.example.com/ns/img\ndocker_mirror_tag_include_host=0\n' > "$CFG"
+run_capture config set docker_mirror_tag_include_host=1
+assert_eq "lowercase set exit 0" "$RC" "0"
+assert_eq "lowercase set rewrites to canonical uppercase key" "$(grep '^DOCKER_MIRROR_TAG_INCLUDE_HOST=' "$CFG")" "DOCKER_MIRROR_TAG_INCLUDE_HOST=1"
+assert_eq "lowercase set leaves no lowercase key" "$(grep -c '^docker_mirror_tag_include_host=' "$CFG")" "0"
+run_capture config get docker_mirror_rep
+assert_eq "lowercase get returns REP" "$OUT_TEXT" "registry.example.com/ns/img"
+run_capture config get DOCKER_MIRROR_TAG_INCLUDE_HOST
+assert_eq "uppercase get returns 1" "$OUT_TEXT" "1"
+run_capture config unset docker_mirror_tag_include_host
+assert_eq "lowercase unset exit 0" "$RC" "0"
+assert_eq "lowercase unset removes canonical line" "$(grep -c '^DOCKER_MIRROR_TAG_INCLUDE_HOST=' "$CFG")" "0"
+
 printf '%s assertions: %s passed / %s failed\n' "$((PASS + FAIL))" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

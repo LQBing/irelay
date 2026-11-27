@@ -38,7 +38,7 @@
   - `irelay.bat`：`%APPDATA%\irelay\config`。
   - 覆盖：环境变量 `IRELAY_CONFIG` 非空时**只**使用该文件，不再查询默认路径（测试用）。
 - 格式：每行一个 `KEY=VALUE`，在**第一个** `=` 处分割（值内可含 `=`）；忽略空行和首个非空格字符为 `#` 的行；键和值两端去掉 ASCII 空格；容忍 CRLF（去行尾 CR）；无 `=` 的行忽略。
-- 仅识别四个键：`DOCKER_MIRROR_REP`、`DOCKER_TRANSPORT_SERVER_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_DIGEST`。未知键静默忽略（不新增 stderr 输出）。
+- 仅识别四个键：`DOCKER_MIRROR_REP`、`DOCKER_TRANSPORT_SERVER_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_DIGEST`。键名**大小写不敏感**；未知键静默忽略（不新增 stderr 输出）。`config get/set/unset` 接受任意大小写，`config set` 始终写入规范大写键名，并大小写不敏感地匹配、改写已有行。
 - **重复键：最后一个生效**（sh 与 bat 一致，且不覆盖非空环境变量）。
 - 配置文件**从不** source / eval，两种实现都按行解析。
 - 写入（`config init/set/unset`）：

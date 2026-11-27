@@ -32,6 +32,7 @@
 - 解析优先级（每个设置独立）：**非空环境变量 > 配置文件 > 默认值**。空环境变量视同未设置；cmd 无法稳定表达“已定义但为空”的变量，此规则同时保证无配置文件时行为与旧版完全一致。
 - 路径：sh 为 `${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config`，不存在则回退 `$HOME/.irelay/config`；bat 为 `%APPDATA%\irelay\config`。`IRELAY_CONFIG` 非空时只读该文件。
 - 行格式：`KEY=VALUE`，按首个 `=` 分割（值内保留 `=`）；去 CRLF 的行尾 CR；键/值去 ASCII 空格；空行与首个非空格字符为 `#` 的行忽略；无 `=` 行忽略；未知键静默忽略；同一键出现多次时**最后一个生效**。
+- **键名大小写不敏感**：运行时解析与 `config get/set/unset` 均不区分大小写（bat 用 `if /i` 与 `-ieq`，sh 用 ASCII 小写比较）；`config set` 始终写规范大写键名，并大小写不敏感地匹配、改写已有小写行。
 - 解析而非 source/eval。存在的文件不可读（如目录）→ `irelay: cannot read config: <path>`，退出 1；文件不存在不报错。
 - 配置值进入与环境变量相同的校验路径（复用全部既有冻结消息）。
 - 测试通过 `IRELAY_CONFIG` 指向夹具文件，`tests/run.mjs` 为两条腿各自展开平台相关的夹具路径，避免依赖开发者真实配置。
