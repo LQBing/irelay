@@ -1,0 +1,340 @@
+#!/bin/sh
+# irelay.sh -- single-file Docker image relay tool.
+#
+# POSIX sh / dash only: no bash-only constructs (no double-bracket tests, no
+# function-scoped variables, no arrays, no ANSI-C quoting, no substring
+# slicing). LF line endings. See docs/SPEC.md and docs/irelay-design.md.
+#
+# This file currently implements CLI dispatch and reference parsing. A valid
+# reference is accepted silently (exit 0); the docker push/pull pipelines and
+# the single MIRROR_TAG stdout line arrive in later todos. Every invalid
+# reference exits 1 with a frozen message, writes zero bytes to stdout and
+# never invokes docker.
+#
+# CRITICAL: `Foo/bar:1` is a LEGAL reference. docker's splitDockerDomain treats
+# a first slash-separated element that is not all-lowercase as the registry
+# domain, so `Foo/bar:1` means registry `foo` (lowercased) + image `bar:1` --
+# exactly like `Docker.IO/alpine` meaning registry `docker.io` + `alpine`.
+# Uppercase-path rejection requires an explicit registry whose path is
+# uppercase, e.g. `registry.example.com/Foo/bar:1`. Do not "fix" this by
+# rejecting every uppercase character in the input.
+#
+# INVARIANT: an invalid reference must never call docker and must never write
+# to stdout. The two message helpers below are the only failure exits.
+
+LC_ALL=C
+export LC_ALL
+
+# ---- frozen messages ------------------------------------------------------
+
+usage_error() {
+    printf 'irelay: usage: irelay push <REF> | irelay pull <REF>\n' >&2
+    exit 1
+}
+
+invalid_ref() {
+    # Echo the offending value literally: printf %s never reinterprets
+    # $, ` or *. stdout is left untouched (zero-byte stdout on failure).
+    printf 'irelay: invalid reference: %s\n' "$1" >&2
+    exit 1
+}
+
+invalid_switch() {
+    # $1 = variable name, $2 = offending value
+    printf 'irelay: invalid %s: %s\n' "$1" "$2" >&2
+    exit 1
+}
+
+# ---- grammar helpers ------------------------------------------------------
+
+# valid_host HOST -- dot-separated labels, each
+# [A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])? .
+# Uppercase is allowed here; the domain is lowercased after validation.
+valid_host() {
+    vh_rest=$1
+    [ -n "$vh_rest" ] || return 1
+    case "$vh_rest" in
+        .*|*.) return 1 ;;
+    esac
+    while :; do
+        case "$vh_rest" in
+            *.*) vh_comp=${vh_rest%%.*}; vh_rest=${vh_rest#*.} ;;
+            *)   vh_comp=$vh_rest; vh_rest='' ;;
+        esac
+        [ -n "$vh_comp" ] || return 1
+        case "$vh_comp" in
+            *[!A-Za-z0-9-]*) return 1 ;;
+            -*|*-) return 1 ;;
+        esac
+        [ -n "$vh_rest" ] || break
+    done
+    return 0
+}
+
+# valid_domain DOMAIN -- host (IPv4/name, case-insensitive) or an IPv6
+# literal in brackets, each possibly followed by ':' and a numeric port.
+# Port range is not checked: docker only requires ':[0-9]+'.
+valid_domain() {
+    vd_d=$1
+    [ -n "$vd_d" ] || return 1
+    case "$vd_d" in
+        \[*)
+            case "$vd_d" in
+                *\]*) : ;;
+                *) return 1 ;;
+            esac
+            vd_inside=${vd_d#?}
+            vd_after=${vd_inside#*\]}
+            vd_inside=${vd_inside%%\]*}
+            [ -n "$vd_inside" ] || return 1
+            case "$vd_inside" in *[!0-9A-Fa-f:]*) return 1 ;; esac
+            case "$vd_inside" in *:*) : ;; *) return 1 ;; esac
+            case "$vd_after" in
+                '') : ;;
+                :*)
+                    vd_port=${vd_after#:}
+                    case "$vd_port" in ''|*[!0-9]*) return 1 ;; esac
+                    ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *:*)
+            vd_host=${vd_d%:*}
+            vd_port=${vd_d##*:}
+            case "$vd_host" in
+                ''|*:*) return 1 ;;
+            esac
+            case "$vd_port" in ''|*[!0-9]*) return 1 ;; esac
+            valid_host "$vd_host" || return 1
+            ;;
+        *)
+            valid_host "$vd_d" || return 1
+            ;;
+    esac
+    return 0
+}
+
+# valid_component COMP -- one repository path component:
+#   [a-z0-9]+ ( ( "." | "_" | "__" | "-"+ ) [a-z0-9]+ )*
+# i.e. alphanumeric runs joined by an allowed separator; no leading/trailing
+# separator and no mixed separators such as ".." or "_.".
+valid_component() {
+    vc_comp=$1
+    [ -n "$vc_comp" ] || return 1
+    case "$vc_comp" in
+        *[!a-z0-9._-]*) return 1 ;;
+    esac
+    case "$vc_comp" in
+        [._-]*|*[._-]) return 1 ;;
+    esac
+    vc_rest=$vc_comp
+    while [ -n "$vc_rest" ]; do
+        vc_alnum=${vc_rest%%[!a-z0-9]*}
+        [ -n "$vc_alnum" ] || return 1
+        vc_rest=${vc_rest#"$vc_alnum"}
+        [ -n "$vc_rest" ] || break
+        vc_sep=${vc_rest%%[a-z0-9]*}
+        vc_rest=${vc_rest#"$vc_sep"}
+        case "$vc_sep" in
+            .|_|__) : ;;
+            -*)
+                case "$vc_sep" in *[!-]*) return 1 ;; esac
+                ;;
+            *) return 1 ;;
+        esac
+        [ -n "$vc_rest" ] || return 1
+    done
+    return 0
+}
+
+# ---- reference parser -----------------------------------------------------
+
+# parse_ref REF
+# On success sets IR_DOMAIN, IR_PATH, IR_TAG, IR_DIGEST, IR_HAS_DIGEST and
+# returns 0. On failure it exits 1 through invalid_ref (never returns).
+parse_ref() {
+    pr_ref=$1
+
+    # Any argument beginning with '-' is invalid input (covers -h / --help).
+    case "$pr_ref" in
+        -*) invalid_ref "$pr_ref" ;;
+    esac
+    [ -n "$pr_ref" ] || invalid_ref "$pr_ref"
+
+    # A bare 64-character lowercase hex string is an identifier/digest, not a
+    # repository name (docker: anchoredIdentifierRegexp ^[a-f0-9]{64}$).
+    case "$pr_ref" in
+        *[!a-f0-9]*) : ;;
+        *)
+            if [ "${#pr_ref}" -eq 64 ]; then invalid_ref "$pr_ref"; fi
+            ;;
+    esac
+
+    # Split off an optional '@sha256:<hex>' digest at the first '@'.
+    case "$pr_ref" in
+        *@*)
+            pr_name_tag=${pr_ref%%@*}
+            pr_digest=${pr_ref#*@}
+            case "$pr_digest" in
+                *@*) invalid_ref "$pr_ref" ;;
+            esac
+            case "$pr_digest" in
+                sha256:*) pr_hex=${pr_digest#sha256:} ;;
+                *) invalid_ref "$pr_ref" ;;
+            esac
+            if [ "${#pr_hex}" -ne 64 ]; then invalid_ref "$pr_ref"; fi
+            case "$pr_hex" in
+                *[!0-9A-Fa-f]*) invalid_ref "$pr_ref" ;;
+            esac
+            pr_digest_hex=$(printf '%s' "$pr_hex" | tr 'A-F' 'a-f')
+            pr_has_digest=1
+            ;;
+        *)
+            pr_name_tag=$pr_ref
+            pr_digest_hex=''
+            pr_has_digest=0
+            ;;
+    esac
+
+    # Split NAME:TAG using the colon of the LAST path segment only, so a
+    # registry port (registry:5000/ns/img) is never mistaken for a tag colon.
+    case "$pr_name_tag" in
+        */*) pr_lastseg=${pr_name_tag##*/} ;;
+        *)   pr_lastseg=$pr_name_tag ;;
+    esac
+    case "$pr_lastseg" in
+        *:*)
+            pr_tag=${pr_lastseg##*:}
+            pr_name=${pr_name_tag%:*}
+            [ -n "$pr_tag" ] || invalid_ref "$pr_ref"
+            ;;
+        *)
+            pr_name=$pr_name_tag
+            pr_tag=latest
+            ;;
+    esac
+
+    # splitDockerDomain: with no '/', the domain is always docker.io. With a
+    # '/', the first element is the domain when it contains '.' or ':',
+    # equals "localhost", or is not all-lowercase. An uppercase first element
+    # is therefore a registry, which is why Foo/bar is legal.
+    case "$pr_name" in
+        */*) pr_first=${pr_name%%/*}; pr_rest=${pr_name#*/} ;;
+        *)   pr_first=''; pr_rest=$pr_name ;;
+    esac
+    if [ -n "$pr_first" ]; then
+        pr_is_domain=0
+        case "$pr_first" in
+            *.*|*:*) pr_is_domain=1 ;;
+            localhost) pr_is_domain=1 ;;
+        esac
+        if [ "$pr_is_domain" -eq 0 ]; then
+            pr_first_lower=$(printf '%s' "$pr_first" | tr 'A-Z' 'a-z')
+            if [ "$pr_first_lower" != "$pr_first" ]; then pr_is_domain=1; fi
+        fi
+        if [ "$pr_is_domain" -eq 1 ]; then
+            pr_domain=$pr_first
+            pr_path=$pr_rest
+        else
+            pr_domain=docker.io
+            pr_path=$pr_name
+        fi
+    else
+        pr_domain=docker.io
+        pr_path=$pr_name
+    fi
+
+    # Registry host is case-insensitive: ASCII-lowercase only (A-Z -> a-z,
+    # never A-F -- the IPv6 hex subset follows from A-Z). Then apply docker's
+    # legacy default alias.
+    pr_domain=$(printf '%s' "$pr_domain" | tr 'A-Z' 'a-z')
+    if [ "$pr_domain" = index.docker.io ]; then pr_domain=docker.io; fi
+
+    valid_domain "$pr_domain" || invalid_ref "$pr_ref"
+
+    # library/ is injected ONLY for a single-segment path on docker.io.
+    if [ "$pr_domain" = docker.io ]; then
+        case "$pr_path" in
+            */*) : ;;
+            *)
+                if [ -n "$pr_path" ]; then pr_path=library/$pr_path; fi
+                ;;
+        esac
+    fi
+
+    # Repository path: non-empty, already lowercase (never transformed here),
+    # slash-separated non-empty components.
+    [ -n "$pr_path" ] || invalid_ref "$pr_ref"
+    case "$pr_path" in
+        *[A-Z]*) invalid_ref "$pr_ref" ;;
+        /*|*/|*//*) invalid_ref "$pr_ref" ;;
+    esac
+    pr_rest_path=$pr_path
+    while [ -n "$pr_rest_path" ]; do
+        case "$pr_rest_path" in
+            */*) pr_comp=${pr_rest_path%%/*}; pr_rest_path=${pr_rest_path#*/} ;;
+            *)   pr_comp=$pr_rest_path; pr_rest_path='' ;;
+        esac
+        [ -n "$pr_comp" ] || invalid_ref "$pr_ref"
+        valid_component "$pr_comp" || invalid_ref "$pr_ref"
+    done
+
+    # Repository name limit is 255 characters, counted on domain + '/' + path
+    # after normalization (including any injected library/).
+    pr_name_len=$(( ${#pr_domain} + 1 + ${#pr_path} ))
+    if [ "$pr_name_len" -gt 255 ]; then invalid_ref "$pr_ref"; fi
+
+    # Tag grammar [\w][\w.-]{0,127}. Tags are case-sensitive, so uppercase is
+    # valid here.
+    if [ "${#pr_tag}" -gt 128 ]; then invalid_ref "$pr_ref"; fi
+    case "$pr_tag" in
+        [A-Za-z0-9_]*) : ;;
+        *) invalid_ref "$pr_ref" ;;
+    esac
+    case "$pr_tag" in
+        *[!A-Za-z0-9_.-]*) invalid_ref "$pr_ref" ;;
+    esac
+
+    IR_DOMAIN=$pr_domain
+    IR_PATH=$pr_path
+    IR_TAG=$pr_tag
+    IR_DIGEST=$pr_digest_hex
+    IR_HAS_DIGEST=$pr_has_digest
+}
+
+# ---- entry point ----------------------------------------------------------
+
+main() {
+    if [ "$#" -lt 1 ]; then usage_error; fi
+    ir_sub=$1
+    shift
+    case "$ir_sub" in
+        push|pull) : ;;
+        *) usage_error ;;
+    esac
+    if [ "$#" -ne 1 ]; then usage_error; fi
+
+    # Switch validation is limited to "unset/empty or 0/1" for now; length and
+    # CANON composition belong to a later todo.
+    ir_host_switch=${DOCKER_MIRROR_TAG_INCLUDE_HOST:-}
+    case "$ir_host_switch" in
+        ''|0) : ;;
+        1) : ;;
+        *) invalid_switch DOCKER_MIRROR_TAG_INCLUDE_HOST "$ir_host_switch" ;;
+    esac
+    ir_digest_switch=${DOCKER_MIRROR_TAG_INCLUDE_DIGEST:-}
+    case "$ir_digest_switch" in
+        ''|0) : ;;
+        1) : ;;
+        *) invalid_switch DOCKER_MIRROR_TAG_INCLUDE_DIGEST "$ir_digest_switch" ;;
+    esac
+
+    parse_ref "$1"
+
+    # Placeholder for a valid reference: print nothing and exit 0. The
+    # docker push/pull pipelines (and the one MIRROR_TAG stdout line) are
+    # added in later todos.
+    exit 0
+}
+
+main "$@"
