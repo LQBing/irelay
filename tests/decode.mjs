@@ -6,7 +6,7 @@
 // (§引用解析, §中转 tag, §环境变量) and docs/irelay-design.md (§4.3, §4.4,
 // §5.1-§5.3), then checks three things:
 //
-//   1. the MIRROR_TAG the tool printed equals the escape of that CANON
+//   1. the MIRROR line the tool printed ends in the escape of that CANON
 //      (exact when the untruncated encoding fits in 128 chars);
 //   2. decoding the printed tag with the inverse of the documented escape
 //      (__ _s _c _b _e _a, longest token first) reconstructs the CANON -- an
@@ -340,12 +340,18 @@ export function decodeTag(tag) {
 
 // ---- verification --------------------------------------------------------
 
-function extractTag(stdout) {
-  const lines = stdout.split('\n').filter((l) => l !== '');
-  if (lines.length !== 1) throw new Error(`expected exactly one stdout line, got ${lines.length}`);
-  const line = lines[0];
-  if (!line.startsWith('MIRROR_TAG=')) throw new Error(`stdout line does not start with MIRROR_TAG=: ${JSON.stringify(line)}`);
-  return line.slice('MIRROR_TAG='.length);
+// parseSuccessStdout reads the frozen two-line success contract:
+//   IMAGE=<canonical input ref>\nMIRROR=<REP:tag>\n
+// exactly two LF-terminated lines in that order. Anything else is malformed.
+function parseSuccessStdout(stdout) {
+  if (!stdout.endsWith('\n')) throw new Error(`success stdout must end with a newline: ${JSON.stringify(stdout)}`);
+  const lines = stdout.split('\n');
+  // "A\nB\n" -> ['A', 'B', ''].
+  if (lines.length !== 3 || lines[2] !== '') throw new Error(`expected exactly two stdout lines, got ${lines.length - 1}`);
+  const [imageLine, mirrorLine] = lines;
+  if (!imageLine.startsWith('IMAGE=')) throw new Error(`first stdout line does not start with IMAGE=: ${JSON.stringify(imageLine)}`);
+  if (!mirrorLine.startsWith('MIRROR=')) throw new Error(`second stdout line does not start with MIRROR=: ${JSON.stringify(mirrorLine)}`);
+  return { image: imageLine.slice('IMAGE='.length), mirror: mirrorLine.slice('MIRROR='.length) };
 }
 
 export function verify(rows) {
@@ -357,7 +363,6 @@ export function verify(rows) {
 
   for (const row of rows) {
     if (row.expectExit !== 0) continue;
-    if (!row.expectStdout.startsWith('MIRROR_TAG=')) continue;
     try {
       const sub = row.argv[0];
       if (sub !== 'push' && sub !== 'pull') throw new Error(`unexpected subcommand ${JSON.stringify(sub)}`);
@@ -369,7 +374,18 @@ export function verify(rows) {
       const canon = buildCanon(parsed, hostSwitch, digestSwitch);
       const model = expectedTag(canon, parsed, digestSwitch);
       if (model.tag === null) throw new Error(`model says REF ${JSON.stringify(ref)} is tag-too-long (${model.tooLong} > 128) but the row expects success`);
-      const tag = extractTag(row.expectStdout);
+      const { image, mirror } = parseSuccessStdout(row.expectStdout);
+      const tag = mirror.slice(mirror.lastIndexOf(':') + 1);
+
+      // IMAGE is the canonical INPUT reference. A digest the input carried is
+      // always appended, regardless of DOCKER_MIRROR_TAG_INCLUDE_DIGEST (which
+      // only decides whether it enters CANON, hence the MIRROR tag body).
+      const modelImage = parsed.hasDigest
+        ? `${parsed.domain}/${parsed.path}:${parsed.tag}@sha256:${parsed.digestHex}`
+        : `${parsed.domain}/${parsed.path}:${parsed.tag}`;
+      if (image !== modelImage) {
+        throw new Error(`printed IMAGE ${JSON.stringify(image)} != modelled ${JSON.stringify(modelImage)} (REF ${JSON.stringify(ref)})`);
+      }
 
       if (tag !== model.tag) {
         throw new Error(`printed tag ${JSON.stringify(tag)} != modelled escape ${JSON.stringify(model.tag)} (CANON ${JSON.stringify(canon)}, encoded len ${model.escapedLen})`);
@@ -403,6 +419,9 @@ export function verify(rows) {
       failures.push(`${row.id}: ${e.message}`);
     }
   }
+
+  // F2: the two-line contract must actually have been exercised.
+  if (decoded === 0) throw new Error('no success rows decoded; the two-line stdout contract is untested');
 
   // Mandated collision pair (design §5.1): the two CANONs that a naive
   // substitution would merge must produce two different tags.

@@ -10,9 +10,10 @@
 # CANON composition, tag escaping, the 128-character length rule, the
 # `push` pipeline (pull -> tag -> push) and the `pull` pipeline (mirror pull,
 # at most one relay restock over ssh with its exit code ignored, one retry,
-# then tag back to <name:tag>). Success prints exactly one MIRROR_TAG stdout
-# line. Every controlled failure exits 1 with a frozen message, writes zero
-# bytes to stdout and, for validation failures, never invokes docker.
+# then tag back to <name:tag>). Success prints exactly two stdout lines, in
+# this order: `IMAGE=<canonical input reference>` then `MIRROR=<REP:tag>`.
+# Every controlled failure exits 1 with a frozen message, writes zero bytes to
+# stdout and, for validation failures, never invokes docker.
 #
 # CRITICAL: `Foo/bar:1` is a LEGAL reference. docker's splitDockerDomain treats
 # a first slash-separated element that is not all-lowercase as the registry
@@ -185,8 +186,9 @@ valid_component() {
 # ---- reference parser -----------------------------------------------------
 
 # parse_ref REF
-# On success sets IR_DOMAIN, IR_PATH, IR_TAG, IR_DIGEST, IR_HAS_DIGEST and
-# returns 0. On failure it exits 1 through invalid_ref (never returns).
+# On success sets IR_DOMAIN, IR_PATH, IR_TAG, IR_DIGEST, IR_HAS_DIGEST,
+# IR_IMAGE and returns 0. On failure it exits 1 through invalid_ref (never
+# returns).
 parse_ref() {
     pr_ref=$1
 
@@ -335,6 +337,15 @@ parse_ref() {
     IR_TAG=$pr_tag
     IR_DIGEST=$pr_digest_hex
     IR_HAS_DIGEST=$pr_has_digest
+
+    # IMAGE = the canonical form of the INPUT reference. It always reflects the
+    # input itself, so a digest the input carried is appended here even when
+    # DOCKER_MIRROR_TAG_INCLUDE_DIGEST=0 (that switch only governs the CANON and
+    # therefore the mirror tag, never this line).
+    IR_IMAGE=$pr_domain/$pr_path:$pr_tag
+    if [ "$pr_has_digest" = 1 ]; then
+        IR_IMAGE=$IR_IMAGE@sha256:$pr_digest_hex
+    fi
 }
 
 # ---- relay repository validation ------------------------------------------
@@ -491,22 +502,23 @@ build_mirror() {
 
 # push_image REF -- pull REF as given, retag it to IR_MIRROR, push the mirror.
 # Every docker stdout is redirected to stderr so the tool's stdout carries only
-# the final MIRROR_TAG line. The first failing step stops the pipeline with its
-# frozen message; nothing is printed to stdout on any failure.
+# the final IMAGE / MIRROR lines. The first failing step stops the pipeline with
+# its frozen message; nothing is printed to stdout on any failure.
 push_image() {
     pi_ref=$1
     docker pull "$pi_ref" >&2 || pull_failed "$pi_ref"
     docker tag "$pi_ref" "$IR_MIRROR" >&2 || tag_failed "$pi_ref" "$IR_MIRROR"
     docker push "$IR_MIRROR" >&2 || push_failed "$IR_MIRROR"
-    printf 'MIRROR_TAG=%s\n' "$IR_MIRROR_TAG"
+    printf 'IMAGE=%s\n' "$IR_IMAGE"
+    printf 'MIRROR=%s\n' "$IR_MIRROR"
 }
 
 # pull_image REF -- pull IR_MIRROR; on a miss with a configured relay host run
 # the restock over ssh exactly once (stdout to stderr, exit code discarded) and
 # retry the pull exactly once; then tag IR_MIRROR back to <NAME>:<TAG> and print
-# the single MIRROR_TAG line. No host or a still-failing retry exits 1 through
-# pull_failed; a failed tag exits 1 through tag_failed. Nothing reaches stdout
-# except the final MIRROR_TAG line.
+# the final IMAGE / MIRROR lines. No host or a still-failing retry exits 1
+# through pull_failed; a failed tag exits 1 through tag_failed. Nothing reaches
+# stdout except those two lines.
 pull_image() {
     pi_ref=$1
     pi_mirror=$IR_MIRROR
@@ -523,7 +535,8 @@ pull_image() {
     fi
 
     docker tag "$pi_mirror" "$pi_name_tag" >&2 || tag_failed "$pi_mirror" "$pi_name_tag"
-    printf 'MIRROR_TAG=%s\n' "$IR_MIRROR_TAG"
+    printf 'IMAGE=%s\n' "$IR_IMAGE"
+    printf 'MIRROR=%s\n' "$IR_MIRROR"
 }
 
 # ---- entry point ----------------------------------------------------------

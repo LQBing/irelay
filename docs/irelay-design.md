@@ -95,12 +95,13 @@ CANON → tag 使用单射、可逆编码，引导符 `_`：
 
 ### 5.4 中转引用
 
+- `IMAGE = <domain>/<path>:<tag>`（输入引用的规范化形式）；输入自带 digest 时追加 `@sha256:<hex>`，与 `DOCKER_MIRROR_TAG_INCLUDE_DIGEST` 无关。
 - `MIRROR_TAG = <编码后的 CANON>`
 - `MIRROR = <DOCKER_MIRROR_REP>:<MIRROR_TAG>`
 
 ## 6. 输出与退出码
 
-- stdout：整体成功（退出 0）时输出**恰好一行** `MIRROR_TAG=<MIRROR_TAG>`。
+- stdout：整体成功（退出 0）时按顺序输出**恰好两行** `IMAGE=<IMAGE>` 与 `MIRROR=<MIRROR>`。
 - stderr：irelay 自身产生的进度与错误，每条以 `irelay: ` 开头；被重定向到 stderr 的外部命令输出不保证此前缀。
 - 退出码：`0` 成功；`1` 全部受控失败。
 - sh 与 bat 的错误文本必须逐字一致。稳定文本如下：
@@ -126,7 +127,7 @@ irelay: docker push failed: <ref>
 2. `docker pull <REF 原样>`。
 3. `docker tag <REF 原样> <MIRROR>`。
 4. `docker push <MIRROR>`。
-5. 成功 → stdout 输出 `MIRROR_TAG=<MIRROR_TAG>`，退出 0。
+5. 成功 → stdout 先输出 `IMAGE=<IMAGE>` 再输出 `MIRROR=<MIRROR>`，退出 0。
 
 任一步失败 → 立即停止，退出 1。
 
@@ -137,7 +138,7 @@ irelay: docker push failed: <ref>
 3. 失败且 `DOCKER_TRANSPORT_SERVER_HOST` 非空 → `ssh <HOST> "sh -l -c 'irelay push <REF>'"`（**忽略其退出码**），随后重试一次 `docker pull <MIRROR>`。
 4. 仍未成功 → 退出 1。
 5. 成功 → `docker tag <MIRROR> <NAME>:<TAG>`（digest 引用在此丢弃 `@` 之后的部分，缺 tag 时为 `latest`）。
-6. 成功 → stdout 输出 `MIRROR_TAG=<MIRROR_TAG>`，退出 0。
+6. 成功 → stdout 先输出 `IMAGE=<IMAGE>` 再输出 `MIRROR=<MIRROR>`，退出 0。
 
 约束：
 
@@ -153,7 +154,7 @@ irelay: docker push failed: <ref>
 | `irelay.bat` | Windows cmd | CRLF |
 
 - `.bat` 中所有外部命令参数必须加引号。
-- 两者解析结果、`MIRROR_TAG`、stdout / stderr 文本、退出码必须一致。
+- 两者解析结果、`IMAGE` / `MIRROR`、stdout / stderr 文本、退出码必须一致。
 
 ## 9. 一致性验收
 
@@ -174,6 +175,6 @@ irelay: docker push failed: <ref>
 以下为对本文的独立评审（Oracle）结论，实现阶段必须处理：
 
 - **运行期输出行尾**：cmd 的 `echo` 产生 CRLF，sh 产生 LF。**已定**：按平台习惯输出（`.bat` 为 CRLF，sh 为 LF），一致性以 §9 的 `\r\n`→`\n` 折算后比较为准。
-- **外部命令 stdout**：`docker` / `ssh` 的 stdout 必须重定向到 stderr，否则 6 的"stdout 恰好一行"失效（ssh 补货腿会带出远端的 `MIRROR_TAG=` 行）。
+- **外部命令 stdout**：`docker` / `ssh` 的 stdout 必须重定向到 stderr，否则 6 的"stdout 恰好两行"失效（ssh 补货腿会带出远端的 `IMAGE=` / `MIRROR=` 行）。
 - **`DOCKER_MIRROR_REP` 判定规则**：需明确段数、是否含显式 registry、是否允许端口、大小写是否归一、何时报 `invalid DOCKER_MIRROR_REP`。
 - **其他**：校验顺序、补货失败/重试耗尽的稳定错误文本、`PATH` 是否包含补出的 `library/`、64-hex 拒绝的作用域、255 长度是否包含 domain、`--help` 行为、sh 侧用 dash 执行（Git Bash 的 bash 会掩盖不兼容）。

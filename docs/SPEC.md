@@ -39,10 +39,10 @@
 - pull：先 pull MIRROR；失败且有 HOST → `ssh HOST "sh -l -c 'irelay push <REF>'"`（忽略 ssh 退出码）→ **重试一次**；成功则 tag 回 `<name:tag>`（digest 引用回填为对应 tag）。补货与重试各恰好一次，不得循环。
 - 远端使用其自身登录环境的变量；中转机的 `DOCKER_MIRROR_REP`、`DOCKER_MIRROR_TAG_INCLUDE_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_DIGEST` 必须与本机一致；relay 命令禁止 `export`。两端不一致时表现为"未命中 → 补货 → 仍未命中 → 退出 1"，不得静默成功。
 - 受控失败统一退出 1；用法错误（缺失/未知子命令、参数个数不为 1、`DOCKER_MIRROR_TAG_INCLUDE_HOST` 或 `DOCKER_MIRROR_TAG_INCLUDE_DIGEST` 取值非法）退出 1，且不调用 `docker`。
-- stdout 仅在成功时输出一行 `MIRROR_TAG=<实际写入的 tag>`（即 `MIRROR` 中 `REP:` 之后的部分，可能因截短而短于完整转义结果）；其余进度与错误一律走 stderr。
+- stdout 仅在成功时输出两行：`IMAGE=<输入引用的规范化形式>`（`<domain>/<path>:<tag>`；输入自带 digest 时追加 `@sha256:<hex>`；缺省 tag 为 `latest`）与 `MIRROR=<完整镜像引用 REP:tag>`（tag 可能因截短而短于完整转义结果）；其余进度与错误一律走 stderr。
 
 ## 平台
 
 - `irelay.sh`：POSIX sh / dash（Ubuntu 的 `/bin/sh` 即 dash，禁止 bashism 与 GNU 扩展），LF 行尾。
 - `irelay.bat`：Windows cmd，CRLF 行尾；所有外部命令参数加引号。
-- 两者解析结果、`MIRROR_TAG`、输出、退出码必须一致。
+- 两者解析结果、成功输出的两行（`IMAGE`、`MIRROR`）、退出码必须一致。
