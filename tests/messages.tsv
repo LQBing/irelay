@@ -1,0 +1,10 @@
+usage	irelay: usage: irelay push <REF> | irelay pull <REF>
+rep-required	irelay: DOCKER_MIRROR_REP is required
+rep-invalid	irelay: invalid DOCKER_MIRROR_REP: <value>
+host-invalid	irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_HOST: <value>
+digest-invalid	irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_DIGEST: <value>
+ref-invalid	irelay: invalid reference: <value>
+tag-too-long	irelay: mirror tag too long: <len> > 128
+pull-failed	irelay: docker pull failed: <ref>
+tag-failed	irelay: docker tag failed: <src> -> <dst>
+push-failed	irelay: docker push failed: <ref>

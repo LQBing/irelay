@@ -1,0 +1,49 @@
+#!/bin/sh
+# tests/shim/docker -- recording fake docker for irelay tests.
+# Appends one TAB-separated, dequoted line (subcommand then args) to
+# $DOCKER_LOG, emits SHIM-STDOUT/SHIM-STDERR sentinels on every call, and
+# can fail on demand via SHIM_FAIL / SHIM_FAIL_ONCE. Does no real docker
+# work, parses no flags and contacts no registry.
+
+TAB=$(printf '\t')
+
+sub=${1:-}
+
+tab_line=
+space_line=
+sep=
+for arg in "$@"; do
+    if [ -z "$sep" ]; then
+        tab_line=$arg
+        space_line=$arg
+        sep=1
+    else
+        tab_line="$tab_line$TAB$arg"
+        space_line="$space_line $arg"
+    fi
+done
+
+# Sentinels on every call, success or failure.
+printf 'SHIM-STDOUT%s\n' "${space_line:+ $space_line}"
+printf 'SHIM-STDERR%s\n' "${space_line:+ $space_line}" >&2
+
+# Record the call; skip logging only when DOCKER_LOG is empty/unset.
+if [ -n "${DOCKER_LOG:-}" ]; then
+    printf '%s\n' "$tab_line" >> "$DOCKER_LOG"
+fi
+
+if [ -n "${SHIM_FAIL:-}" ] && [ "$SHIM_FAIL" = "$sub" ]; then
+    exit "${SHIM_EXIT:-1}"
+fi
+
+# Fail only the first invocation for this subcommand; the counter lives
+# beside the log file so state survives between processes.
+if [ -n "${SHIM_FAIL_ONCE:-}" ] && [ "$SHIM_FAIL_ONCE" = "$sub" ]; then
+    once="${DOCKER_LOG:-}.once"
+    if [ ! -e "$once" ]; then
+        : > "$once" 2>/dev/null
+        exit "${SHIM_EXIT:-1}"
+    fi
+fi
+
+exit 0

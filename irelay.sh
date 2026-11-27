@@ -1,0 +1,584 @@
+#!/bin/sh
+# irelay.sh -- single-file Docker image relay tool.
+#
+# POSIX sh / dash only: no bash-only constructs (no double-bracket tests, no
+# function-scoped variables, no arrays, no ANSI-C quoting, no substring
+# slicing). LF line endings. See docs/SPEC.md and docs/irelay-design.md.
+#
+# This file implements CLI dispatch, the frozen validation order, environment
+# validation (both tag switches and DOCKER_MIRROR_REP), reference parsing,
+# CANON composition, tag escaping, the 128-character length rule, the
+# `push` pipeline (pull -> tag -> push) and the `pull` pipeline (mirror pull,
+# at most one relay restock over ssh with its exit code ignored, one retry,
+# then tag back to <name:tag>). Success prints exactly two stdout lines, in
+# this order: `IMAGE=<canonical input reference>` then `MIRROR=<REP:tag>`.
+# Every controlled failure exits 1 with a frozen message, writes zero bytes to
+# stdout and, for validation failures, never invokes docker.
+#
+# CRITICAL: `Foo/bar:1` is a LEGAL reference. docker's splitDockerDomain treats
+# a first slash-separated element that is not all-lowercase as the registry
+# domain, so `Foo/bar:1` means registry `foo` (lowercased) + image `bar:1` --
+# exactly like `Docker.IO/alpine` meaning registry `docker.io` + `alpine`.
+# Uppercase-path rejection requires an explicit registry whose path is
+# uppercase, e.g. `registry.example.com/Foo/bar:1`. Do not "fix" this by
+# rejecting every uppercase character in the input.
+#
+# INVARIANT: an invalid reference must never call docker and must never write
+# to stdout. The two message helpers below are the only failure exits.
+
+LC_ALL=C
+export LC_ALL
+
+# ---- frozen messages ------------------------------------------------------
+
+usage_error() {
+    printf 'irelay: usage: irelay push <REF> | irelay pull <REF>\n' >&2
+    exit 1
+}
+
+invalid_ref() {
+    # Echo the offending value literally: printf %s never reinterprets
+    # $, ` or *. stdout is left untouched (zero-byte stdout on failure).
+    printf 'irelay: invalid reference: %s\n' "$1" >&2
+    exit 1
+}
+
+invalid_switch() {
+    # $1 = variable name, $2 = offending value
+    printf 'irelay: invalid %s: %s\n' "$1" "$2" >&2
+    exit 1
+}
+
+rep_required() {
+    printf 'irelay: DOCKER_MIRROR_REP is required\n' >&2
+    exit 1
+}
+
+invalid_rep() {
+    # Echo the offending REP literally, original case preserved.
+    printf 'irelay: invalid DOCKER_MIRROR_REP: %s\n' "$1" >&2
+    exit 1
+}
+
+tag_too_long() {
+    # $1 = UN-truncated encoded length (never the shortened one)
+    printf 'irelay: mirror tag too long: %s > 128\n' "$1" >&2
+    exit 1
+}
+
+pull_failed() {
+    printf 'irelay: docker pull failed: %s\n' "$1" >&2
+    exit 1
+}
+
+tag_failed() {
+    printf 'irelay: docker tag failed: %s -> %s\n' "$1" "$2" >&2
+    exit 1
+}
+
+push_failed() {
+    printf 'irelay: docker push failed: %s\n' "$1" >&2
+    exit 1
+}
+
+# ---- grammar helpers ------------------------------------------------------
+
+# valid_host HOST -- dot-separated labels, each
+# [A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])? .
+# Uppercase is allowed here; the domain is lowercased after validation.
+valid_host() {
+    vh_rest=$1
+    [ -n "$vh_rest" ] || return 1
+    case "$vh_rest" in
+        .*|*.) return 1 ;;
+    esac
+    while :; do
+        case "$vh_rest" in
+            *.*) vh_comp=${vh_rest%%.*}; vh_rest=${vh_rest#*.} ;;
+            *)   vh_comp=$vh_rest; vh_rest='' ;;
+        esac
+        [ -n "$vh_comp" ] || return 1
+        case "$vh_comp" in
+            *[!A-Za-z0-9-]*) return 1 ;;
+            -*|*-) return 1 ;;
+        esac
+        [ -n "$vh_rest" ] || break
+    done
+    return 0
+}
+
+# valid_domain DOMAIN -- host (IPv4/name, case-insensitive) or an IPv6
+# literal in brackets, each possibly followed by ':' and a numeric port.
+# Port range is not checked: docker only requires ':[0-9]+'.
+valid_domain() {
+    vd_d=$1
+    [ -n "$vd_d" ] || return 1
+    case "$vd_d" in
+        \[*)
+            case "$vd_d" in
+                *\]*) : ;;
+                *) return 1 ;;
+            esac
+            vd_inside=${vd_d#?}
+            vd_after=${vd_inside#*\]}
+            vd_inside=${vd_inside%%\]*}
+            [ -n "$vd_inside" ] || return 1
+            case "$vd_inside" in *[!0-9A-Fa-f:]*) return 1 ;; esac
+            case "$vd_inside" in *:*) : ;; *) return 1 ;; esac
+            case "$vd_after" in
+                '') : ;;
+                :*)
+                    vd_port=${vd_after#:}
+                    case "$vd_port" in ''|*[!0-9]*) return 1 ;; esac
+                    ;;
+                *) return 1 ;;
+            esac
+            ;;
+        *:*)
+            vd_host=${vd_d%:*}
+            vd_port=${vd_d##*:}
+            case "$vd_host" in
+                ''|*:*) return 1 ;;
+            esac
+            case "$vd_port" in ''|*[!0-9]*) return 1 ;; esac
+            valid_host "$vd_host" || return 1
+            ;;
+        *)
+            valid_host "$vd_d" || return 1
+            ;;
+    esac
+    return 0
+}
+
+# valid_component COMP -- one repository path component:
+#   [a-z0-9]+ ( ( "." | "_" | "__" | "-"+ ) [a-z0-9]+ )*
+# i.e. alphanumeric runs joined by an allowed separator; no leading/trailing
+# separator and no mixed separators such as ".." or "_.".
+valid_component() {
+    vc_comp=$1
+    [ -n "$vc_comp" ] || return 1
+    case "$vc_comp" in
+        *[!a-z0-9._-]*) return 1 ;;
+    esac
+    case "$vc_comp" in
+        [._-]*|*[._-]) return 1 ;;
+    esac
+    vc_rest=$vc_comp
+    while [ -n "$vc_rest" ]; do
+        vc_alnum=${vc_rest%%[!a-z0-9]*}
+        [ -n "$vc_alnum" ] || return 1
+        vc_rest=${vc_rest#"$vc_alnum"}
+        [ -n "$vc_rest" ] || break
+        vc_sep=${vc_rest%%[a-z0-9]*}
+        vc_rest=${vc_rest#"$vc_sep"}
+        case "$vc_sep" in
+            .|_|__) : ;;
+            -*)
+                case "$vc_sep" in *[!-]*) return 1 ;; esac
+                ;;
+            *) return 1 ;;
+        esac
+        [ -n "$vc_rest" ] || return 1
+    done
+    return 0
+}
+
+# ---- reference parser -----------------------------------------------------
+
+# parse_ref REF
+# On success sets IR_DOMAIN, IR_PATH, IR_TAG, IR_DIGEST, IR_HAS_DIGEST,
+# IR_IMAGE and returns 0. On failure it exits 1 through invalid_ref (never
+# returns).
+parse_ref() {
+    pr_ref=$1
+
+    # Any argument beginning with '-' is invalid input (covers -h / --help).
+    case "$pr_ref" in
+        -*) invalid_ref "$pr_ref" ;;
+    esac
+    [ -n "$pr_ref" ] || invalid_ref "$pr_ref"
+
+    # A bare 64-character lowercase hex string is an identifier/digest, not a
+    # repository name (docker: anchoredIdentifierRegexp ^[a-f0-9]{64}$).
+    case "$pr_ref" in
+        *[!a-f0-9]*) : ;;
+        *)
+            if [ "${#pr_ref}" -eq 64 ]; then invalid_ref "$pr_ref"; fi
+            ;;
+    esac
+
+    # Split off an optional '@sha256:<hex>' digest at the first '@'.
+    case "$pr_ref" in
+        *@*)
+            pr_name_tag=${pr_ref%%@*}
+            pr_digest=${pr_ref#*@}
+            case "$pr_digest" in
+                *@*) invalid_ref "$pr_ref" ;;
+            esac
+            case "$pr_digest" in
+                sha256:*) pr_hex=${pr_digest#sha256:} ;;
+                *) invalid_ref "$pr_ref" ;;
+            esac
+            if [ "${#pr_hex}" -ne 64 ]; then invalid_ref "$pr_ref"; fi
+            case "$pr_hex" in
+                *[!0-9A-Fa-f]*) invalid_ref "$pr_ref" ;;
+            esac
+            pr_digest_hex=$(printf '%s' "$pr_hex" | tr 'A-F' 'a-f')
+            pr_has_digest=1
+            ;;
+        *)
+            pr_name_tag=$pr_ref
+            pr_digest_hex=''
+            pr_has_digest=0
+            ;;
+    esac
+
+    # Split NAME:TAG using the colon of the LAST path segment only, so a
+    # registry port (registry:5000/ns/img) is never mistaken for a tag colon.
+    case "$pr_name_tag" in
+        */*) pr_lastseg=${pr_name_tag##*/} ;;
+        *)   pr_lastseg=$pr_name_tag ;;
+    esac
+    case "$pr_lastseg" in
+        *:*)
+            pr_tag=${pr_lastseg##*:}
+            pr_name=${pr_name_tag%:*}
+            [ -n "$pr_tag" ] || invalid_ref "$pr_ref"
+            ;;
+        *)
+            pr_name=$pr_name_tag
+            pr_tag=latest
+            ;;
+    esac
+
+    # splitDockerDomain: with no '/', the domain is always docker.io. With a
+    # '/', the first element is the domain when it contains '.' or ':',
+    # equals "localhost", or is not all-lowercase. An uppercase first element
+    # is therefore a registry, which is why Foo/bar is legal.
+    case "$pr_name" in
+        */*) pr_first=${pr_name%%/*}; pr_rest=${pr_name#*/} ;;
+        *)   pr_first=''; pr_rest=$pr_name ;;
+    esac
+    if [ -n "$pr_first" ]; then
+        pr_is_domain=0
+        case "$pr_first" in
+            *.*|*:*) pr_is_domain=1 ;;
+            localhost) pr_is_domain=1 ;;
+        esac
+        if [ "$pr_is_domain" -eq 0 ]; then
+            pr_first_lower=$(printf '%s' "$pr_first" | tr 'A-Z' 'a-z')
+            if [ "$pr_first_lower" != "$pr_first" ]; then pr_is_domain=1; fi
+        fi
+        if [ "$pr_is_domain" -eq 1 ]; then
+            pr_domain=$pr_first
+            pr_path=$pr_rest
+        else
+            pr_domain=docker.io
+            pr_path=$pr_name
+        fi
+    else
+        pr_domain=docker.io
+        pr_path=$pr_name
+    fi
+
+    # Registry host is case-insensitive: ASCII-lowercase only (A-Z -> a-z,
+    # never A-F -- the IPv6 hex subset follows from A-Z). Then apply docker's
+    # legacy default alias.
+    pr_domain=$(printf '%s' "$pr_domain" | tr 'A-Z' 'a-z')
+    if [ "$pr_domain" = index.docker.io ]; then pr_domain=docker.io; fi
+
+    valid_domain "$pr_domain" || invalid_ref "$pr_ref"
+
+    # library/ is injected ONLY for a single-segment path on docker.io.
+    if [ "$pr_domain" = docker.io ]; then
+        case "$pr_path" in
+            */*) : ;;
+            *)
+                if [ -n "$pr_path" ]; then pr_path=library/$pr_path; fi
+                ;;
+        esac
+    fi
+
+    # Repository path: non-empty, already lowercase (never transformed here),
+    # slash-separated non-empty components.
+    [ -n "$pr_path" ] || invalid_ref "$pr_ref"
+    case "$pr_path" in
+        *[A-Z]*) invalid_ref "$pr_ref" ;;
+        /*|*/|*//*) invalid_ref "$pr_ref" ;;
+    esac
+    pr_rest_path=$pr_path
+    while [ -n "$pr_rest_path" ]; do
+        case "$pr_rest_path" in
+            */*) pr_comp=${pr_rest_path%%/*}; pr_rest_path=${pr_rest_path#*/} ;;
+            *)   pr_comp=$pr_rest_path; pr_rest_path='' ;;
+        esac
+        [ -n "$pr_comp" ] || invalid_ref "$pr_ref"
+        valid_component "$pr_comp" || invalid_ref "$pr_ref"
+    done
+
+    # Repository name limit is 255 characters, counted on domain + '/' + path
+    # after normalization (including any injected library/).
+    pr_name_len=$(( ${#pr_domain} + 1 + ${#pr_path} ))
+    if [ "$pr_name_len" -gt 255 ]; then invalid_ref "$pr_ref"; fi
+
+    # Tag grammar [\w][\w.-]{0,127}. Tags are case-sensitive, so uppercase is
+    # valid here.
+    if [ "${#pr_tag}" -gt 128 ]; then invalid_ref "$pr_ref"; fi
+    case "$pr_tag" in
+        [A-Za-z0-9_]*) : ;;
+        *) invalid_ref "$pr_ref" ;;
+    esac
+    case "$pr_tag" in
+        *[!A-Za-z0-9_.-]*) invalid_ref "$pr_ref" ;;
+    esac
+
+    IR_DOMAIN=$pr_domain
+    IR_PATH=$pr_path
+    IR_TAG=$pr_tag
+    IR_DIGEST=$pr_digest_hex
+    IR_HAS_DIGEST=$pr_has_digest
+
+    # IMAGE = the canonical form of the INPUT reference. It always reflects the
+    # input itself, so a digest the input carried is appended here even when
+    # DOCKER_MIRROR_TAG_INCLUDE_DIGEST=0 (that switch only governs the CANON and
+    # therefore the mirror tag, never this line).
+    IR_IMAGE=$pr_domain/$pr_path:$pr_tag
+    if [ "$pr_has_digest" = 1 ]; then
+        IR_IMAGE=$IR_IMAGE@sha256:$pr_digest_hex
+    fi
+}
+
+# ---- relay repository validation ------------------------------------------
+
+# validate_rep REP
+# Grammar: <registry>/<ns>/.../<image>, at least three slash-separated
+# segments. The first segment is the registry (contains '.' or ':', or equals
+# "localhost") and is ASCII-lowercased (A-Z only). The remaining segments obey
+# the reference parser's repository path rules: already lowercase, non-empty,
+# valid_component. No tag in the last segment and no digest anywhere.
+# On success sets IR_REP to the lowercased-registry form. On failure exits 1
+# through rep_required/invalid_rep (never returns).
+validate_rep() {
+    vr_rep=$1
+    [ -n "$vr_rep" ] || rep_required
+
+    case "$vr_rep" in
+        *@*) invalid_rep "$vr_rep" ;;
+    esac
+
+    case "$vr_rep" in
+        */*) vr_first=${vr_rep%%/*}; vr_rest=${vr_rep#*/} ;;
+        *)   invalid_rep "$vr_rep" ;;
+    esac
+
+    # Registry host is case-insensitive: classify the ASCII-lowercased first
+    # segment, so LOCALHOST/LocalHost are registries while Foo (-> foo) is not.
+    vr_first_lc=$(printf '%s' "$vr_first" | tr 'A-Z' 'a-z')
+    case "$vr_first_lc" in
+        *.*|*:*|localhost) : ;;
+        *) invalid_rep "$vr_rep" ;;
+    esac
+
+    # A ':' in the last path segment can only be a tag separator: a registry
+    # port colon lives in the first segment.
+    vr_last=${vr_rest##*/}
+    case "$vr_last" in
+        *:*) invalid_rep "$vr_rep" ;;
+    esac
+
+    # At least three segments overall means at least two after the registry.
+    case "$vr_rest" in
+        */*) : ;;
+        *)   invalid_rep "$vr_rep" ;;
+    esac
+
+    # No empty segment: reject a leading, trailing or doubled '/'. Without the
+    # trailing-slash check the component loop below never sees the final empty
+    # segment (it ends when the remainder is empty), so `registry/ns/img/`
+    # would slip through to docker as `.../img/:<tag>`.
+    case "$vr_rest" in
+        /*|*/|*//*) invalid_rep "$vr_rep" ;;
+    esac
+
+    vr_registry=$vr_first_lc
+    valid_domain "$vr_registry" || invalid_rep "$vr_rep"
+
+    case "$vr_rest" in
+        *[A-Z]*) invalid_rep "$vr_rep" ;;
+    esac
+    vr_tail=$vr_rest
+    while [ -n "$vr_tail" ]; do
+        case "$vr_tail" in
+            */*) vr_comp=${vr_tail%%/*}; vr_tail=${vr_tail#*/} ;;
+            *)   vr_comp=$vr_tail; vr_tail='' ;;
+        esac
+        [ -n "$vr_comp" ] || invalid_rep "$vr_rep"
+        valid_component "$vr_comp" || invalid_rep "$vr_rep"
+    done
+
+    vr_len=$(( ${#vr_registry} + 1 + ${#vr_rest} ))
+    if [ "$vr_len" -gt 255 ]; then invalid_rep "$vr_rep"; fi
+
+    IR_REP=$vr_registry/$vr_rest
+}
+
+# ---- canonical-tag encoding -----------------------------------------------
+
+# escape_canon STRING -- encode STRING into a Docker-tag-safe body on stdout.
+#   '_' -> '__'   '/' -> '_s'   ':' -> '_c'
+#   '[' -> '_b'   ']' -> '_e'   '@' -> '_a'
+# Everything else is copied unchanged. The walk is one character at a time, so
+# a literal '_' is always expanded to '__' and never re-read as the introducer
+# of a following escape -- that is what keeps the mapping injective
+# (a_b/c -> a__b_sc, a/b_c -> a_sb__c) instead of colliding.
+escape_canon() {
+    ec_in=$1
+    ec_out=''
+    while [ -n "$ec_in" ]; do
+        ec_c=${ec_in%"${ec_in#?}"}
+        ec_in=${ec_in#?}
+        case "$ec_c" in
+            _)   ec_out="${ec_out}__" ;;
+            /)   ec_out="${ec_out}_s" ;;
+            :)   ec_out="${ec_out}_c" ;;
+            '[') ec_out="${ec_out}_b" ;;
+            ']') ec_out="${ec_out}_e" ;;
+            @)   ec_out="${ec_out}_a" ;;
+            *)   ec_out="${ec_out}${ec_c}" ;;
+        esac
+    done
+    printf '%s' "$ec_out"
+}
+
+# build_mirror REP -- compose CANON from the parsed reference and the switches,
+# escape it, apply the 128-character rule, and store the result for the docker
+# pipeline. Prints nothing.
+#   IR_MIRROR_TAG = final tag body (digest hex shortened only when allowed)
+#   IR_MIRROR     = REP:<IR_MIRROR_TAG>
+# Reads IR_DOMAIN, IR_PATH, IR_TAG, IR_DIGEST, IR_HAS_DIGEST, ir_host_switch
+# and ir_digest_switch. Exits 1 through tag_too_long when 128 cannot be met.
+build_mirror() {
+    bm_rep=$1
+
+    if [ "$ir_host_switch" = 1 ]; then
+        bm_body=$IR_DOMAIN/$IR_PATH:$IR_TAG
+    else
+        bm_body=$IR_PATH:$IR_TAG
+    fi
+
+    # A digest is encoded only when the input carried '@' AND the switch is 1;
+    # switch 1 without a digest appends nothing at all.
+    bm_digest=''
+    if [ "$IR_HAS_DIGEST" = 1 ] && [ "$ir_digest_switch" = 1 ]; then
+        bm_digest="@sha256:$IR_DIGEST"
+    fi
+
+    bm_tag=$(escape_canon "$bm_body$bm_digest")
+    bm_len=${#bm_tag}
+
+    if [ "$bm_len" -gt 128 ]; then
+        # The only characters that may be dropped are digest hex, and they sit
+        # at the tail of the escaped CANON (hex is copied verbatim). Shrink
+        # until exactly 128 but never below 12 hex chars (48 bit).
+        if [ "$ir_digest_switch" != 1 ] || [ "$IR_HAS_DIGEST" != 1 ]; then
+            tag_too_long "$bm_len"
+        fi
+        bm_need=$(( bm_len - 128 ))
+        bm_hex_left=$(( ${#IR_DIGEST} - bm_need ))
+        if [ "$bm_hex_left" -lt 12 ]; then
+            tag_too_long "$bm_len"
+        fi
+        while [ "$bm_need" -gt 0 ]; do
+            bm_tag=${bm_tag%?}
+            bm_need=$(( bm_need - 1 ))
+        done
+    fi
+
+    IR_MIRROR_TAG=$bm_tag
+    IR_MIRROR=$bm_rep:$IR_MIRROR_TAG
+}
+
+# ---- docker pipelines -----------------------------------------------------
+
+# push_image REF -- pull REF as given, retag it to IR_MIRROR, push the mirror.
+# Every docker stdout is redirected to stderr so the tool's stdout carries only
+# the final IMAGE / MIRROR lines. The first failing step stops the pipeline with
+# its frozen message; nothing is printed to stdout on any failure.
+push_image() {
+    pi_ref=$1
+    docker pull "$pi_ref" >&2 || pull_failed "$pi_ref"
+    docker tag "$pi_ref" "$IR_MIRROR" >&2 || tag_failed "$pi_ref" "$IR_MIRROR"
+    docker push "$IR_MIRROR" >&2 || push_failed "$IR_MIRROR"
+    printf 'IMAGE=%s\n' "$IR_IMAGE"
+    printf 'MIRROR=%s\n' "$IR_MIRROR"
+}
+
+# pull_image REF -- pull IR_MIRROR; on a miss with a configured relay host run
+# the restock over ssh exactly once (stdout to stderr, exit code discarded) and
+# retry the pull exactly once; then tag IR_MIRROR back to <NAME>:<TAG> and print
+# the final IMAGE / MIRROR lines. No host or a still-failing retry exits 1
+# through pull_failed; a failed tag exits 1 through tag_failed. Nothing reaches
+# stdout except those two lines.
+pull_image() {
+    pi_ref=$1
+    pi_mirror=$IR_MIRROR
+    pi_name_tag=$IR_DOMAIN/$IR_PATH:$IR_TAG
+
+    if ! docker pull "$pi_mirror" >&2; then
+        pi_host=${DOCKER_TRANSPORT_SERVER_HOST:-}
+        if [ -n "$pi_host" ]; then
+            ssh "$pi_host" "sh -l -c 'irelay push $pi_ref'" >&2 || true
+            docker pull "$pi_mirror" >&2 || pull_failed "$pi_mirror"
+        else
+            pull_failed "$pi_mirror"
+        fi
+    fi
+
+    docker tag "$pi_mirror" "$pi_name_tag" >&2 || tag_failed "$pi_mirror" "$pi_name_tag"
+    printf 'IMAGE=%s\n' "$IR_IMAGE"
+    printf 'MIRROR=%s\n' "$IR_MIRROR"
+}
+
+# ---- entry point ----------------------------------------------------------
+
+main() {
+    # Frozen validation order; the first failure wins and nothing below runs:
+    #   1 argument count / subcommand, 2 HOST switch, 3 DIGEST switch,
+    #   4 DOCKER_MIRROR_REP presence, 5 DOCKER_MIRROR_REP syntax,
+    #   6 REF parse, 7 encoded length (build_mirror).
+    # Only push/pull are subcommands; -h/--help land in the unknown-subcommand
+    # branch, while `push -h` reaches the parser as an invalid reference.
+    if [ "$#" -lt 1 ]; then usage_error; fi
+    ir_sub=$1
+    shift
+    case "$ir_sub" in
+        push|pull) : ;;
+        *) usage_error ;;
+    esac
+    if [ "$#" -ne 1 ]; then usage_error; fi
+
+    ir_host_switch=${DOCKER_MIRROR_TAG_INCLUDE_HOST:-}
+    case "$ir_host_switch" in
+        ''|0) ir_host_switch=0 ;;
+        1) : ;;
+        *) invalid_switch DOCKER_MIRROR_TAG_INCLUDE_HOST "$ir_host_switch" ;;
+    esac
+    ir_digest_switch=${DOCKER_MIRROR_TAG_INCLUDE_DIGEST:-}
+    case "$ir_digest_switch" in
+        ''|0) ir_digest_switch=0 ;;
+        1) : ;;
+        *) invalid_switch DOCKER_MIRROR_TAG_INCLUDE_DIGEST "$ir_digest_switch" ;;
+    esac
+
+    validate_rep "${DOCKER_MIRROR_REP:-}"
+    parse_ref "$1"
+    build_mirror "$IR_REP"
+
+    case "$ir_sub" in
+        push) push_image "$1" ;;
+        pull) pull_image "$1" ;;
+    esac
+    exit 0
+}
+
+main "$@"
