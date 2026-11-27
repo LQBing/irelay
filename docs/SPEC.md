@@ -8,6 +8,7 @@
 
 - `irelay push <REF>`：`docker pull REF` → `docker tag REF MIRROR` → `docker push MIRROR`。
 - `irelay pull <REF>`：`docker pull MIRROR` → `docker tag MIRROR <name:tag>`；失败时 SSH 到中转机补货后重试。（`docker tag` 的目标只能是 `name[:tag]`，不能是 digest 引用；digest 引用回填为对应的 `name:tag`。）
+- `irelay --check`：按 push/pull 完全相同的规则解析环境变量与配置文件，校验两个开关取值和 `DOCKER_MIRROR_REP` 语法；不接收 `REF`、不调用 `docker`。成功时 stdout 恰好为 `OK\n`、stderr 为空、退出 0；失败时 stdout 为空、输出既有冻结消息、退出 1。用法行（frozen usage）保持不变。
 
 ## 环境变量
 
@@ -15,6 +16,19 @@
 - 可选 `DOCKER_TRANSPORT_SERVER_HOST`：中转机地址，仅 `pull` 失败时使用。
 - 可选 `DOCKER_MIRROR_TAG_INCLUDE_HOST`：`0`（默认）或 `1`；`0` 时 `CANON` 不含 registry，`1` 时含。其他取值按用法错误处理，退出 1。
 - 可选 `DOCKER_MIRROR_TAG_INCLUDE_DIGEST`：`0`（默认）或 `1`；`0` 时 `CANON` 不含 digest；`1` 时仅在输入 REF 自带 `@` 的情况下编入 digest（见中转 tag 一节）。其他取值按用法错误处理，退出 1。
+
+## 配置文件
+
+- 每个设置的解析优先级：**非空环境变量 > 配置文件 > 默认值**。环境变量为**空**视同未设置（落到配置文件，再到默认值）；因此无配置文件时行为与旧版完全一致。
+- 路径：
+  - `irelay.sh`：`${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config`；该路径不存在时回退到 `$HOME/.irelay/config`。
+  - `irelay.bat`：`%APPDATA%\irelay\config`。
+  - 覆盖：环境变量 `IRELAY_CONFIG` 非空时**只**使用该文件，不再查询默认路径（测试用）。
+- 格式：每行一个 `KEY=VALUE`，在**第一个** `=` 处分割（值内可含 `=`）；忽略空行和首个非空格字符为 `#` 的行；键和值两端去掉 ASCII 空格；容忍 CRLF（去行尾 CR）；无 `=` 的行忽略。
+- 仅识别四个键：`DOCKER_MIRROR_REP`、`DOCKER_TRANSPORT_SERVER_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_DIGEST`。未知键静默忽略（不新增 stderr 输出）。
+- 配置文件**从不** source / eval，两种实现都按行解析。
+- 配置文件存在但不可读（例如路径是目录）→ 退出 1，冻结消息：`irelay: cannot read config: <path>`。文件不存在不是错误。
+- 配置值走与环境变量**相同**的校验，复用既有冻结消息（例如配置中的非法开关输出 `irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_HOST: <value>`）。
 
 ## 引用解析（基于 Docker `distribution/reference`；digest 仅限 `sha256`）
 

@@ -27,6 +27,20 @@
 - `DOCKER_MIRROR_TAG_INCLUDE_HOST` 仅接受 `0` 或 `1`（空视同 `0`），其他取值 → 用法错误，退出 1。
 - 远端补货时使用**中转机自身登录环境**中的这些变量；relay 命令不得包含 `export`。
 
+### 3.1 配置文件
+
+- 解析优先级（每个设置独立）：**非空环境变量 > 配置文件 > 默认值**。空环境变量视同未设置；cmd 无法稳定表达“已定义但为空”的变量，此规则同时保证无配置文件时行为与旧版完全一致。
+- 路径：sh 为 `${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config`，不存在则回退 `$HOME/.irelay/config`；bat 为 `%APPDATA%\irelay\config`。`IRELAY_CONFIG` 非空时只读该文件。
+- 行格式：`KEY=VALUE`，按首个 `=` 分割（值内保留 `=`）；去 CRLF 的行尾 CR；键/值去 ASCII 空格；空行与首个非空格字符为 `#` 的行忽略；无 `=` 行忽略；未知键静默忽略。
+- 解析而非 source/eval。存在的文件不可读（如目录）→ `irelay: cannot read config: <path>`，退出 1；文件不存在不报错。
+- 配置值进入与环境变量相同的校验路径（复用全部既有冻结消息）。
+- 测试通过 `IRELAY_CONFIG` 指向夹具文件，`tests/run.mjs` 为两条腿各自展开平台相关的夹具路径，避免依赖开发者真实配置。
+
+### 3.2 `--check`
+
+- 与 push/pull 完全一致地解析环境变量与配置，校验两个开关和 `DOCKER_MIRROR_REP` 语法，然后停止；不解析 `REF`、不调用 `docker`。
+- 成功：stdout 恰好 `OK\n`、stderr 空、退出 0。失败：stdout 空、既有冻结消息、退出 1。用法行不变。
+
 ## 4. 引用解析
 
 对齐 Docker `distribution/reference`。
@@ -117,6 +131,7 @@ irelay: mirror tag too long: <len> > 128
 irelay: docker pull failed: <ref>
 irelay: docker tag failed: <src> -> <dst>
 irelay: docker push failed: <ref>
+irelay: cannot read config: <path>
 ```
 
 ## 7. 行为
@@ -178,3 +193,16 @@ irelay: docker push failed: <ref>
 - **外部命令 stdout**：`docker` / `ssh` 的 stdout 必须重定向到 stderr，否则 6 的"stdout 恰好两行"失效（ssh 补货腿会带出远端的 `IMAGE=` / `MIRROR=` 行）。
 - **`DOCKER_MIRROR_REP` 判定规则**：需明确段数、是否含显式 registry、是否允许端口、大小写是否归一、何时报 `invalid DOCKER_MIRROR_REP`。
 - **其他**：校验顺序、补货失败/重试耗尽的稳定错误文本、`PATH` 是否包含补出的 `library/`、64-hex 拒绝的作用域、255 长度是否包含 domain、`--help` 行为、sh 侧用 dash 执行（Git Bash 的 bash 会掩盖不兼容）。
+
+## 13. 安装器与发布
+
+- 三个入口：`install.sh`（POSIX sh，无 bashism）、`install.ps1`、`install.cmd`（薄封装：`powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0install.ps1" %*`）。
+- 版本常量 `VERSION="0.1.0"` 置于每个安装器顶部，`--version <v>` 覆盖；安装文件为 `irelay.sh` / `irelay.bat`。
+- 源顺序：默认 GitHub raw（`https://raw.githubusercontent.com/LQBing/irelay/v<ver>/<file>`）优先，失败转 OSS（`https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/<ver>/<file>`）；`--prefer-oss` 或 `IRELAY_SOURCE=oss` 反转顺序；`--source <base>` 覆盖整个列表。GitHub 使用 5 秒连接超时，失败立即切换下一源。
+- 完整性：从**同一个** base 取 `SHA256SUMS`，匹配 `<hex>  <name>` 行并比对；不匹配或缺失则中止；`--insecure` 跳过；`--from-file <path>` 安装本地脚本且跳过下载与校验。
+- 目标：Linux/macOS root → `/usr/local/bin/irelay`，非 root → `${HOME}/.local/bin/irelay`，`--bin-dir` 覆盖；`chmod 755`，先在目标目录写临时文件、`chmod`、再 `mv` 原子替换；目标目录不在 `PATH` 时只打印完整调用方式，绝不修改 `PATH` 或 profile。
+- Windows：探测 `%LOCALAPPDATA%\Microsoft\WindowsApps` 可写性（建临时文件再删）；可写则装 `irelay.bat`（默认用户 `PATH` 已含，用户直接敲 `irelay`）；不可写则装到 `%LOCALAPPDATA%\Programs\irelay\irelay.bat` 并打印完整调用方式；`-Portable <dir>` 强制目录；同样写 `.tmp` 后 `Move-Item -Force` 原子替换。两种平台都不改 `PATH`/profile/注册表。
+- 交互（中文）：依次询问 `DOCKER_MIRROR_REP`（必填，空则重问）、`DOCKER_TRANSPORT_SERVER_HOST`（可选，说明为中转补货用）、两个开关（默认 0）。配置写完运行 `<bin> --check`，失败保留配置、打印冻结错误并退出 1。
+- 配置写入：sh → XDG 路径（`mkdir -p`、`umask 077`、600、LF）；bat → `%APPDATA%\irelay\config`（CRLF、ASCII、无 BOM）。重复运行默认保留配置并升级二进制；`--reconfigure` 重写配置；`--uninstall` 只删二进制，`--purge` 连同配置一起删。
+- `release/publish-oss.sh <version>`：工作树脏则拒绝、要求 `v<version>` tag 存在、为四个文件生成 `SHA256SUMS`、用 `ossutil cp -f` 上传到 `oss://lqbing/irelay/<version>/`、写 `latest.txt` 并上传、打印公网 URL。发布顺序见 `release/README.md`。
+
