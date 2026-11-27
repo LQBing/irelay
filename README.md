@@ -23,7 +23,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\irelay-install.ps
 curl -fsSL https://raw.githubusercontent.com/LQBing/irelay/v0.1.0/install.sh | sh -s --
 ```
 
-安装器会自动询问中转仓库与开关、写入配置文件，并运行 `irelay --check` 自检。安装位置：
+安装器会自动询问中转仓库与开关，然后调用已安装的 `irelay config init` 写配置（不再自己拼文件），并运行 `irelay --check` 自检。安装位置：
 
 - Linux/macOS：root → `/usr/local/bin/irelay`，普通用户 → `~/.local/bin/irelay`（`--bin-dir` 可覆盖）。
 - Windows：`%LOCALAPPDATA%\Microsoft\WindowsApps\irelay.bat`（在默认用户 PATH 上，直接敲 `irelay`）；不可写时退到 `%LOCALAPPDATA%\Programs\irelay\irelay.bat` 并打印完整调用方式。
@@ -43,7 +43,25 @@ curl -fsSL https://raw.githubusercontent.com/LQBing/irelay/v0.1.0/install.sh | s
 | `DOCKER_MIRROR_TAG_INCLUDE_HOST` | 否 | `0` | `1` 时镜像 tag 含 registry |
 | `DOCKER_MIRROR_TAG_INCLUDE_DIGEST` | 否 | `0` | `1` 且输入引用自带 digest 时把 digest 编入 tag |
 
-配置文件路径：Linux/macOS 为 `${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config`（不存在则用 `~/.irelay/config`），Windows 为 `%APPDATA%\irelay\config`。格式为每行 `KEY=VALUE`，`#` 开头为注释；也可用环境变量 `IRELAY_CONFIG` 指定其它路径（安装器与 `irelay` 同规则：非空即优先，安装、卸载与安装后的 `--check` 都用该路径）。安装器已在其中写好上述键。安装后的 `--check` 会在清除四个 `DOCKER_*` 环境变量的子进程中运行，确保校验的是刚写入的配置文件而不是调用者环境。
+配置文件路径：Linux/macOS 为 `${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config`（不存在且旧路径 `~/.irelay/config` 存在时用旧路径），Windows 为 `%APPDATA%\irelay\config`。格式为每行 `KEY=VALUE`，`#` 开头为注释，同一键重复时最后一个生效；也可用环境变量 `IRELAY_CONFIG` 指定其它路径（安装器与 `irelay` 同规则：非空即优先，安装、卸载与安装后的 `--check` 都用该路径）。安装器通过 `irelay config init` 写入上述键。安装后的 `--check` 会在清除四个 `DOCKER_*` 环境变量的子进程中运行，确保校验的是刚写入的配置文件而不是调用者环境。
+
+### 配置命令
+
+```sh
+irelay config                                  # 四行生效值+来源（env/config/default），不打印路径
+irelay config path                             # 配置文件路径（无论是否存在）
+irelay config get DOCKER_MIRROR_REP            # 只打印生效值；未设置为 0 字节
+irelay config init --rep=registry.example.com/ns/img \
+  --host=root@relay.example --switch-host=0 --switch-digest=0
+irelay config init --force --rep=registry.example.com/alt/img   # 覆盖已有配置
+irelay config set DOCKER_MIRROR_TAG_INCLUDE_HOST=1
+irelay config set DOCKER_TRANSPORT_SERVER_HOST=                  # 删除该键
+irelay config unset DOCKER_MIRROR_TAG_INCLUDE_DIGEST
+```
+
+`config init/set` 会先在同目录写候选文件，并用 `IRELAY_CONFIG=<候选>` 跑一次 `irelay --check`；只有校验通过才原子替换正式文件（Unix 600/LF，Windows 仅当前用户 ACL/CRLF/无 BOM）。校验失败时正式文件保持不变。`config unset` 和 `set KEY=` 不做校验。
+
+> Windows cmd 会把未加引号的 `KEY=VALUE` 中的 `=` 当作参数分隔符；工具会从原始命令行恢复该键值对，因此 `irelay config set KEY=VALUE` 可直接使用。含空格的键值请整体加引号。
 
 ## 使用
 
