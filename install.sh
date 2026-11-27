@@ -210,8 +210,9 @@ download_verify() {
             return 0
         fi
         if ! fetch_url "$dv_base/SHA256SUMS" "$dv_sums"; then
+            # 该源拿不到 SHA256SUMS：按设计换下一个源，不当作整体失败
             rm -f "$dv_dest" "$dv_sums"
-            die "无法从 $dv_base 获取 SHA256SUMS"
+            continue
         fi
         dv_want=$(sums_entry "$dv_sums" "$dv_file")
         dv_got=$(sha256_of "$dv_dest") || die "找不到可用的 sha256 工具"

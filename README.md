@@ -70,16 +70,29 @@ irelay pull alpine:3.19
 
 ## 卸载
 
+`install.sh` / `install.ps1` 只用于安装与卸载，**不会被装到 PATH 上**（PATH 上只有 `irelay` / `irelay.bat`）。因此卸载前要先重新取回安装脚本，或直接运行本地克隆里的同名文件。
+
 ```sh
-# Linux / macOS：只删二进制；加 --purge 连配置一起删
-install.sh --uninstall
-install.sh --uninstall --purge
+# Linux / macOS：先把安装脚本取回当前目录（或改用本地克隆里的 install.sh）
+curl -fsSL https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/0.1.0/install.sh -o install.sh
+# 只删二进制；加 --purge 连配置一起删
+sh ./install.sh --uninstall
+sh ./install.sh --uninstall --purge
+```
+
+若安装时用了自定义 `--bin-dir`，卸载时必须传同一个目录，否则会去默认位置找二进制：
+
+```sh
+sh ./install.sh --uninstall --bin-dir /custom/bin
 ```
 
 ```powershell
-# Windows
-powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Uninstall -Purge
+# Windows：install.ps1 同样不在 PATH 上，先取回（或直接用本地克隆里的）
+irm https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/0.1.0/install.ps1 -OutFile "$env:TEMP\irelay-install.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\irelay-install.ps1" -Uninstall -Purge
 ```
+
+Windows 安装时若用了 `-Portable <dir>`，卸载时要传同一个 `-Portable <dir>`。
 
 ## 文档
 
