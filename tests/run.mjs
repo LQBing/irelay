@@ -49,6 +49,10 @@ const FIXTURE_TOKENS = {
   '@CFG_EMPTY@': { path: 'empty.cfg', content: '' },
   '@CFG_REP@': { path: 'rep.cfg', content: 'DOCKER_MIRROR_REP=registry.example.com/ns/img\n' },
   '@CFG_REP_ALT@': { path: 'rep_alt.cfg', content: 'DOCKER_MIRROR_REP=registry.example.com/alt/img\n' },
+  '@CFG_HOST@': {
+    path: 'host.cfg',
+    content: 'DOCKER_MIRROR_REP=registry.example.com/ns/img\nDOCKER_TRANSPORT_SERVER_HOST=root@relay.example\n',
+  },
   '@CFG_UNKNOWN@': {
     path: 'unknown.cfg',
     content: '# a comment line\n\nUNKNOWN_KEY=ignored\n   \nDOCKER_MIRROR_REP=registry.example.com/ns/img\n',

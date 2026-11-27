@@ -202,7 +202,8 @@ irelay: cannot read config: <path>
 - 完整性：从**同一个** base 取 `SHA256SUMS`，匹配 `<hex>  <name>` 行并比对；不匹配或缺失则中止；`--insecure` 跳过；`--from-file <path>` 安装本地脚本且跳过下载与校验。
 - 目标：Linux/macOS root → `/usr/local/bin/irelay`，非 root → `${HOME}/.local/bin/irelay`，`--bin-dir` 覆盖；`chmod 755`，先在目标目录写临时文件、`chmod`、再 `mv` 原子替换；目标目录不在 `PATH` 时只打印完整调用方式，绝不修改 `PATH` 或 profile。
 - Windows：探测 `%LOCALAPPDATA%\Microsoft\WindowsApps` 可写性（建临时文件再删）；可写则装 `irelay.bat`（默认用户 `PATH` 已含，用户直接敲 `irelay`）；不可写则装到 `%LOCALAPPDATA%\Programs\irelay\irelay.bat` 并打印完整调用方式；`-Portable <dir>` 强制目录；同样写 `.tmp` 后 `Move-Item -Force` 原子替换。两种平台都不改 `PATH`/profile/注册表。
-- 交互（中文）：依次询问 `DOCKER_MIRROR_REP`（必填，空则重问）、`DOCKER_TRANSPORT_SERVER_HOST`（可选，说明为中转补货用）、两个开关（默认 0）。配置写完运行 `<bin> --check`，失败保留配置、打印冻结错误并退出 1。
+- 交互（中文）：依次询问 `DOCKER_MIRROR_REP`（必填，空则重问）、`DOCKER_TRANSPORT_SERVER_HOST`（可选，说明为中转补货用）、两个开关（默认 0）。stdin 不是终端时（如 `curl ... | sh`）改从 `/dev/tty` 读取；无终端时只有显式 `--rep=`/`--yes` 才能非交互安装。配置写完运行 `<bin> --check`，失败保留配置、打印冻结错误并退出 1。
 - 配置写入：sh → XDG 路径（`mkdir -p`、`umask 077`、600、LF）；bat → `%APPDATA%\irelay\config`（CRLF、ASCII、无 BOM）。重复运行默认保留配置并升级二进制；`--reconfigure` 重写配置；`--uninstall` 只删二进制，`--purge` 连同配置一起删。
+- `IRELAY_CONFIG`：安装器与运行时同规则，非空即选中该路径，安装写入、卸载 `--purge` 删除、安装后 `--check` 读取都用它。安装后的 `--check` 在清空 `DOCKER_MIRROR_REP`、`DOCKER_TRANSPORT_SERVER_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_DIGEST` 的子进程中执行，确保校验的是刚写下的配置而非调用者环境。
 - `release/publish-oss.sh <version>`：工作树脏则拒绝、要求 `v<version>` tag 存在、为四个文件生成 `SHA256SUMS`、用 `ossutil cp -f` 上传到 `oss://lqbing/irelay/<version>/`、写 `latest.txt` 并上传、打印公网 URL。发布顺序见 `release/README.md`。
 

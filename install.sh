@@ -115,6 +115,10 @@ resolve_bin() {
 }
 
 resolve_config() {
+    if [ -n "${IRELAY_CONFIG:-}" ]; then
+        printf '%s' "$IRELAY_CONFIG"
+        return
+    fi
     rc_path="${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config"
     if [ ! -e "$rc_path" ] && [ -e "$HOME/.irelay/config" ]; then
         rc_path="$HOME/.irelay/config"
@@ -261,33 +265,48 @@ if [ "$RECONFIGURE" -eq 1 ] || [ ! -f "$CFG" ]; then
     WRITE_CONFIG=1
 fi
 
+# Uniform prompt source: a `curl ... | sh` run has the script on stdin, so
+# stdin is not a terminal even though a terminal exists. When stdin is not a
+# tty, fall back to /dev/tty via fd 3. `command exec` keeps a failed open from
+# being fatal under POSIX (a bare `exec` redirection error would abort the
+# shell), and the `{ ...; } 2>/dev/null` group scopes the error to the probe so
+# the shell's own stderr is restored afterwards.
+if [ -t 0 ]; then
+    exec 3<&0
+    CAN_PROMPT=1
+elif { command exec 3</dev/tty; } 2>/dev/null; then
+    CAN_PROMPT=1
+else
+    CAN_PROMPT=0
+fi
+
 if [ "$WRITE_CONFIG" -eq 1 ]; then
     if [ -z "$REP" ]; then
-        if [ "$ASSUME_YES" -eq 1 ] || [ ! -t 0 ]; then
+        if [ "$ASSUME_YES" -eq 1 ] || [ "$CAN_PROMPT" -eq 0 ]; then
             die "DOCKER_MIRROR_REP 是必填项（非交互模式请用 --rep=<value>）"
         fi
         while :; do
             printf '请输入中转仓库 DOCKER_MIRROR_REP（必填）：' >&2
-            IFS= read -r REP || REP=""
+            IFS= read -r REP <&3 || REP=""
             [ -n "$REP" ] && break
             printf 'DOCKER_MIRROR_REP 不能为空，请重试。\n' >&2
         done
     fi
-    if [ -z "$HOST_VALUE" ] && [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ]; then
+    if [ -z "$HOST_VALUE" ] && [ "$ASSUME_YES" -eq 0 ] && [ "$CAN_PROMPT" -eq 1 ]; then
         printf '请输入中转机地址 DOCKER_TRANSPORT_SERVER_HOST（可选，补货用，回车跳过）：' >&2
-        IFS= read -r HOST_VALUE || HOST_VALUE=""
+        IFS= read -r HOST_VALUE <&3 || HOST_VALUE=""
     fi
     if [ -z "$SWITCH_HOST" ]; then
-        if [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ]; then
+        if [ "$ASSUME_YES" -eq 0 ] && [ "$CAN_PROMPT" -eq 1 ]; then
             printf '镜像 tag 是否包含 registry？(0=否 默认, 1=是)：' >&2
-            IFS= read -r SWITCH_HOST || SWITCH_HOST=""
+            IFS= read -r SWITCH_HOST <&3 || SWITCH_HOST=""
         fi
         [ -n "$SWITCH_HOST" ] || SWITCH_HOST=0
     fi
     if [ -z "$SWITCH_DIGEST" ]; then
-        if [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ]; then
+        if [ "$ASSUME_YES" -eq 0 ] && [ "$CAN_PROMPT" -eq 1 ]; then
             printf '是否把输入 digest 编入 tag？(0=否 默认, 1=是)：' >&2
-            IFS= read -r SWITCH_DIGEST || SWITCH_DIGEST=""
+            IFS= read -r SWITCH_DIGEST <&3 || SWITCH_DIGEST=""
         fi
         [ -n "$SWITCH_DIGEST" ] || SWITCH_DIGEST=0
     fi
@@ -321,7 +340,7 @@ case ":$PATH:" in
 esac
 
 if [ "$WRITE_CONFIG" -eq 1 ]; then
-    "$BIN" --check || exit 1
+    ( unset DOCKER_MIRROR_REP DOCKER_TRANSPORT_SERVER_HOST DOCKER_MIRROR_TAG_INCLUDE_HOST DOCKER_MIRROR_TAG_INCLUDE_DIGEST; "$BIN" --check ) || exit 1
 fi
 
 exit 0

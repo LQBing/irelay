@@ -27,6 +27,7 @@
 - 格式：每行一个 `KEY=VALUE`，在**第一个** `=` 处分割（值内可含 `=`）；忽略空行和首个非空格字符为 `#` 的行；键和值两端去掉 ASCII 空格；容忍 CRLF（去行尾 CR）；无 `=` 的行忽略。
 - 仅识别四个键：`DOCKER_MIRROR_REP`、`DOCKER_TRANSPORT_SERVER_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_DIGEST`。未知键静默忽略（不新增 stderr 输出）。
 - 配置文件**从不** source / eval，两种实现都按行解析。
+- 安装器遵循同一优先级：非空 `IRELAY_CONFIG` 选中安装、卸载（`--purge`）与安装后自检共用的路径。安装后的自检在清除四个 `DOCKER_*` 环境变量的子进程中运行，避免调用者环境掩盖写坏的配置。
 - 配置文件存在但不可读（例如路径是目录）→ 退出 1，冻结消息：`irelay: cannot read config: <path>`。文件不存在不是错误。
 - 配置值走与环境变量**相同**的校验，复用既有冻结消息（例如配置中的非法开关输出 `irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_HOST: <value>`）。
 

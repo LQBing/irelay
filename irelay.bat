@@ -178,6 +178,7 @@ exit /b 1
 exit /b 1
 
 :check_done
+if /i not "%META%"=="OK" exit /b 1
 echo OK
 exit /b 0
 

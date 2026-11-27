@@ -30,6 +30,8 @@ curl -fsSL https://raw.githubusercontent.com/LQBing/irelay/v0.1.0/install.sh | s
 
 安装器**不会**修改 `PATH`、profile 或注册表。
 
+> 用 `curl ... | sh -s --` 时标准输入是脚本文本，安装器会改从 `/dev/tty` 读取交互输入，因此仍能正常提问。若没有可用终端（例如在 CI 中），请显式传入 `--rep=<value>`；需要完全无人值守时再加 `--yes`，否则会在必填项处报错退出。
+
 ## 配置
 
 四个键，按「环境变量 > 配置文件 > 默认值」解析（环境变量为空视同未设置）：
@@ -41,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/LQBing/irelay/v0.1.0/install.sh | s
 | `DOCKER_MIRROR_TAG_INCLUDE_HOST` | 否 | `0` | `1` 时镜像 tag 含 registry |
 | `DOCKER_MIRROR_TAG_INCLUDE_DIGEST` | 否 | `0` | `1` 且输入引用自带 digest 时把 digest 编入 tag |
 
-配置文件路径：Linux/macOS 为 `${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config`（不存在则用 `~/.irelay/config`），Windows 为 `%APPDATA%\irelay\config`。格式为每行 `KEY=VALUE`，`#` 开头为注释；也可用环境变量 `IRELAY_CONFIG` 指定其它路径。安装器已在其中写好上述键。
+配置文件路径：Linux/macOS 为 `${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config`（不存在则用 `~/.irelay/config`），Windows 为 `%APPDATA%\irelay\config`。格式为每行 `KEY=VALUE`，`#` 开头为注释；也可用环境变量 `IRELAY_CONFIG` 指定其它路径（安装器与 `irelay` 同规则：非空即优先，安装、卸载与安装后的 `--check` 都用该路径）。安装器已在其中写好上述键。安装后的 `--check` 会在清除四个 `DOCKER_*` 环境变量的子进程中运行，确保校验的是刚写入的配置文件而不是调用者环境。
 
 ## 使用
 

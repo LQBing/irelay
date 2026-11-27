@@ -30,6 +30,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
 $GH_HOST = 'https://raw.githubusercontent.com/LQBing/irelay'
 $OSS_HOST = 'https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay'
 $Prog = 'irelay'
@@ -78,6 +81,7 @@ function Resolve-Target {
 }
 
 function Resolve-Config {
+    if (-not [string]::IsNullOrEmpty($env:IRELAY_CONFIG)) { return $env:IRELAY_CONFIG }
     return (Join-Path $env:APPDATA 'irelay\config')
 }
 
@@ -125,7 +129,8 @@ function Get-Payload([string]$file, [string]$dest) {
         $sums = "$dest.sums"
         if (-not (Invoke-Fetch "$base/SHA256SUMS" $sums)) {
             Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
-            Fail "无法从 $base 获取 SHA256SUMS"
+            Remove-Item -LiteralPath $sums -Force -ErrorAction SilentlyContinue
+            continue
         }
         $want = Get-SumsEntry $sums $file
         Remove-Item -LiteralPath $sums -Force -ErrorAction SilentlyContinue
@@ -157,11 +162,21 @@ function Write-Config([string]$path) {
 }
 
 $interactive = -not [Console]::IsInputRedirected
-
-$target = Resolve-Target
 $cfgPath = Resolve-Config
 
 if ($Uninstall) {
+    if (-not [string]::IsNullOrEmpty($Portable)) {
+        $target = [pscustomobject]@{ Dir = $Portable; Bin = (Join-Path $Portable $BinName); OnPath = $false }
+    } else {
+        $userApps = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps'
+        $candidate = Join-Path $userApps $BinName
+        if (Test-Path -LiteralPath $candidate) {
+            $target = [pscustomobject]@{ Dir = $userApps; Bin = $candidate; OnPath = $true }
+        } else {
+            $progDir = Join-Path $env:LOCALAPPDATA 'Programs\irelay'
+            $target = [pscustomobject]@{ Dir = $progDir; Bin = (Join-Path $progDir $BinName); OnPath = $false }
+        }
+    }
     if ($DryRun) {
         Write-Host "would remove $($target.Bin)"
         if ($Purge) { Write-Host "would remove $cfgPath" }
@@ -176,6 +191,7 @@ if ($Uninstall) {
     exit 0
 }
 
+$target = Resolve-Target
 $writeConfig = $Reconfigure -or (-not (Test-Path -LiteralPath $cfgPath))
 
 if ($DryRun) {
@@ -242,6 +258,10 @@ try {
     }
 
     if ($writeConfig) {
+        $env:DOCKER_MIRROR_REP = $null
+        $env:DOCKER_TRANSPORT_SERVER_HOST = $null
+        $env:DOCKER_MIRROR_TAG_INCLUDE_HOST = $null
+        $env:DOCKER_MIRROR_TAG_INCLUDE_DIGEST = $null
         & $target.Bin --check
         if ($LASTEXITCODE -ne 0) { exit 1 }
     }
