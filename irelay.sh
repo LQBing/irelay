@@ -360,7 +360,10 @@ validate_rep() {
         *)   invalid_rep "$vr_rep" ;;
     esac
 
-    case "$vr_first" in
+    # Registry host is case-insensitive: classify the ASCII-lowercased first
+    # segment, so LOCALHOST/LocalHost are registries while Foo (-> foo) is not.
+    vr_first_lc=$(printf '%s' "$vr_first" | tr 'A-Z' 'a-z')
+    case "$vr_first_lc" in
         *.*|*:*|localhost) : ;;
         *) invalid_rep "$vr_rep" ;;
     esac
@@ -378,7 +381,15 @@ validate_rep() {
         *)   invalid_rep "$vr_rep" ;;
     esac
 
-    vr_registry=$(printf '%s' "$vr_first" | tr 'A-Z' 'a-z')
+    # No empty segment: reject a leading, trailing or doubled '/'. Without the
+    # trailing-slash check the component loop below never sees the final empty
+    # segment (it ends when the remainder is empty), so `registry/ns/img/`
+    # would slip through to docker as `.../img/:<tag>`.
+    case "$vr_rest" in
+        /*|*/|*//*) invalid_rep "$vr_rep" ;;
+    esac
+
+    vr_registry=$vr_first_lc
     valid_domain "$vr_registry" || invalid_rep "$vr_rep"
 
     case "$vr_rest" in
