@@ -47,6 +47,7 @@ rem e.g. `registry.example.com/Foo/bar:1`.
 
 setlocal DisableDelayedExpansion
 set "IR_CHECK="
+set "IR_SELF=%~f0"
 
 rem ---- dispatch: push/pull (exactly one REF) or --check (no REF) -----------
 rem -h in the SUBCOMMAND position is a usage error; `push -h` reaches the
@@ -57,7 +58,29 @@ shift
 if "%SUB%"=="push" goto subok
 if "%SUB%"=="pull" goto subok
 if "%SUB%"=="--check" goto checkok
+if "%SUB%"=="config" goto cfg_dispatch
 goto usage
+
+rem ---- config: delegated to one embedded PowerShell script -----------------
+rem The config family (show/path/get/init/set/unset) is implemented in the
+rem PowerShell block at the end of this file (between the IR_CFG_PS markers).
+rem This dispatch only collects the arguments into the inherited environment
+rem and starts one PowerShell process; stdout is never captured, so the
+rem multi-line `config` report reaches the caller unchanged. IR_SELF lets the
+rem embedded script locate this file and re-run itself with --check on a
+rem candidate config (validation is not duplicated).
+:cfg_dispatch
+set "IR_CFG_RAW=%*"
+set "IR_CFG_N=0"
+:cfg_collect
+if "%~1"=="" goto cfg_exec
+set /a IR_CFG_N+=1
+call set "IR_CFG_ARG%%IR_CFG_N%%=%~1"
+shift
+goto cfg_collect
+:cfg_exec
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$l=Get-Content -LiteralPath $env:IR_SELF; $b=-1;$e=-1; for($i=0;$i -lt $l.Length;$i++){ if($l[$i] -ceq 'rem IR_CFG_PS_BEGIN'){$b=$i}; if($l[$i] -ceq 'rem IR_CFG_PS_END'){$e=$i;break} }; if($b -lt 0 -or $e -lt 0){[Console]::Error.WriteLine('irelay: internal error: config script not found');exit 2}; $s=($l[($b+1)..($e-1)]) -join [char]10; Invoke-Expression $s"
+exit /b %ERRORLEVEL%
 
 :checkok
 if not "%~1"=="" goto usage
@@ -174,7 +197,7 @@ exit /b 1
 exit /b 1
 
 :usage
-1>&2 echo irelay: usage: irelay push ^<REF^> ^| irelay pull ^<REF^>
+1>&2 echo irelay: usage: irelay push ^<REF^> ^| irelay pull ^<REF^> ^| irelay --check ^| irelay config ^<show^|path^|get^|init^|set^|unset^>
 exit /b 1
 
 :check_done
@@ -192,8 +215,21 @@ rem exists and cannot be read (a directory) reports the frozen message.
 set "CFG_ERR="
 set "CFG=%IRELAY_CONFIG%"
 if not defined CFG set "CFG=%APPDATA%\irelay\config"
+rem Record which variables were supplied by a NON-EMPTY environment value
+rem before parsing. Config lines overwrite unconditionally (last-wins, like
+rem irelay.sh) except for those variables; an empty environment value counts
+rem as unset and therefore falls through to the file.
+set "ENV_REP="
+if not "%DOCKER_MIRROR_REP%"=="" set "ENV_REP=1"
+set "ENV_HOST="
+if not "%DOCKER_TRANSPORT_SERVER_HOST%"=="" set "ENV_HOST=1"
+set "ENV_HSH="
+if not "%DOCKER_MIRROR_TAG_INCLUDE_HOST%"=="" set "ENV_HSH=1"
+set "ENV_HDG="
+if not "%DOCKER_MIRROR_TAG_INCLUDE_DIGEST%"=="" set "ENV_HDG=1"
 if not exist "%CFG%" goto :eof
 if exist "%CFG%\" goto cfg_unreadable
+type "%CFG%" >nul 2>&1 || goto cfg_unreadable
 for /f "usebackq tokens=1,* delims==" %%A in ("%CFG%") do (
     call :cfg_handle "%%A" "%%B"
 )
@@ -211,16 +247,10 @@ set "CK=%~1"
 set "CV=%~2"
 call :trim_ascii CK
 call :trim_ascii CV
-if /i "%CK%"=="DOCKER_MIRROR_REP" call :cfg_setifempty DOCKER_MIRROR_REP
-if /i "%CK%"=="DOCKER_TRANSPORT_SERVER_HOST" call :cfg_setifempty DOCKER_TRANSPORT_SERVER_HOST
-if /i "%CK%"=="DOCKER_MIRROR_TAG_INCLUDE_HOST" call :cfg_setifempty DOCKER_MIRROR_TAG_INCLUDE_HOST
-if /i "%CK%"=="DOCKER_MIRROR_TAG_INCLUDE_DIGEST" call :cfg_setifempty DOCKER_MIRROR_TAG_INCLUDE_DIGEST
-goto :eof
-
-:cfg_setifempty
-rem %1 = variable name, CV = desired value; only when the current value is empty
-call set "CUR=%%%1%%"
-if "%CUR%"=="" set "%1=%CV%"
+if /i "%CK%"=="DOCKER_MIRROR_REP" if not defined ENV_REP set "DOCKER_MIRROR_REP=%CV%"
+if /i "%CK%"=="DOCKER_TRANSPORT_SERVER_HOST" if not defined ENV_HOST set "DOCKER_TRANSPORT_SERVER_HOST=%CV%"
+if /i "%CK%"=="DOCKER_MIRROR_TAG_INCLUDE_HOST" if not defined ENV_HSH set "DOCKER_MIRROR_TAG_INCLUDE_HOST=%CV%"
+if /i "%CK%"=="DOCKER_MIRROR_TAG_INCLUDE_DIGEST" if not defined ENV_HDG set "DOCKER_MIRROR_TAG_INCLUDE_DIGEST=%CV%"
 goto :eof
 
 :trim_ascii
@@ -239,3 +269,247 @@ if "%TV:~-1%"==" " (
 set "%1=%TV%"
 goto :eof
 
+
+exit /b 0
+
+rem IR_CFG_PS_BEGIN
+$ErrorActionPreference = 'Stop'
+function FailMsg([string]$m) { [Console]::Error.WriteLine($m); exit 1 }
+function FailUsage { FailMsg 'irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>' }
+$Keys = @('DOCKER_MIRROR_REP', 'DOCKER_TRANSPORT_SERVER_HOST', 'DOCKER_MIRROR_TAG_INCLUDE_HOST', 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST')
+function Known([string]$k) { foreach ($x in $Keys) { if ($k -ceq $x) { return $true } }; return $false }
+function ResolveCfg {
+    $p = [Environment]::GetEnvironmentVariable('IRELAY_CONFIG')
+    if (-not [string]::IsNullOrEmpty($p)) { return $p }
+    return (Join-Path ([Environment]::GetEnvironmentVariable('APPDATA')) 'irelay\config')
+}
+function ReadCfg([string]$path) {
+    $h = @{}
+    if (-not (Test-Path -LiteralPath $path)) { return $h }
+    if (Test-Path -LiteralPath $path -PathType Container) { FailMsg ('irelay: cannot read config: ' + $path) }
+    try { $lines = [System.IO.File]::ReadAllLines($path) } catch { FailMsg ('irelay: cannot read config: ' + $path) }
+    foreach ($line in $lines) {
+        $l = $line
+        if ($l.EndsWith([string][char]13)) { $l = $l.Substring(0, $l.Length - 1) }
+        $t = $l.Trim([char]32)
+        if ($t -eq '' -or $t.StartsWith('#')) { continue }
+        $eq = $t.IndexOf('=')
+        if ($eq -lt 0) { continue }
+        $k = $t.Substring(0, $eq).Trim([char]32)
+        $v = $t.Substring($eq + 1).Trim([char]32)
+        if (Known $k) { $h[$k] = $v }
+    }
+    return $h
+}
+function Eff([string]$name, $cfg) {
+    $e = [Environment]::GetEnvironmentVariable($name)
+    if (-not [string]::IsNullOrEmpty($e)) { return @($e, 'env') }
+    $c = $cfg[$name]
+    if (-not [string]::IsNullOrEmpty($c)) { return @($c, 'config') }
+    return @('', 'default')
+}
+function Show {
+    $p = ResolveCfg
+    $c = ReadCfg $p
+    $x = Eff 'DOCKER_MIRROR_REP' $c
+    $v = $x[0]; if ([string]::IsNullOrEmpty($v)) { $v = '(unset)' }
+    [Console]::Out.WriteLine('DOCKER_MIRROR_REP=' + $v + ' (' + $x[1] + ')')
+    $x = Eff 'DOCKER_TRANSPORT_SERVER_HOST' $c
+    $v = $x[0]; if ([string]::IsNullOrEmpty($v)) { $v = '(empty)' }
+    [Console]::Out.WriteLine('DOCKER_TRANSPORT_SERVER_HOST=' + $v + ' (' + $x[1] + ')')
+    $x = Eff 'DOCKER_MIRROR_TAG_INCLUDE_HOST' $c
+    $v = $x[0]; if ([string]::IsNullOrEmpty($v)) { $v = '0' }
+    [Console]::Out.WriteLine('DOCKER_MIRROR_TAG_INCLUDE_HOST=' + $v + ' (' + $x[1] + ')')
+    $x = Eff 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST' $c
+    $v = $x[0]; if ([string]::IsNullOrEmpty($v)) { $v = '0' }
+    [Console]::Out.WriteLine('DOCKER_MIRROR_TAG_INCLUDE_DIGEST=' + $v + ' (' + $x[1] + ')')
+}
+function GetOne([string]$key) {
+    if (-not (Known $key)) { FailMsg ('irelay: unknown config key: ' + $key) }
+    $c = ReadCfg (ResolveCfg)
+    $x = Eff $key $c
+    if (-not [string]::IsNullOrEmpty($x[0])) { [Console]::Out.WriteLine($x[0]) }
+}
+function GetPath { [Console]::Out.WriteLine((ResolveCfg)) }
+function NewLine2 { return ([string][char]13 + [string][char]10) }
+function WriteText([string]$path, [string]$text) {
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($path, $text, $enc)
+}
+function Protect([string]$path) {
+    $acl = Get-Acl -LiteralPath $path
+    $acl.SetAccessRuleProtection($true, $false)
+    foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRule($rule) }
+    $id = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $newRule = New-Object System.Security.AccessControl.FileSystemAccessRule($id, 'FullControl', 'Allow')
+    [void]$acl.AddAccessRule($newRule)
+    Set-Acl -LiteralPath $path -AclObject $acl
+}
+function ValidateCfg([string]$tmp) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = [Environment]::GetEnvironmentVariable('ComSpec')
+    $psi.Arguments = '/c ""' + [Environment]::GetEnvironmentVariable('IR_SELF') + '" --check"'
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $envs = $psi.EnvironmentVariables
+    $envs['IRELAY_CONFIG'] = $tmp
+    foreach ($k in $Keys) { [void]$envs.Remove($k) }
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $null = $proc.StandardOutput.ReadToEnd()
+    $err = $proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+    if ($proc.ExitCode -ne 0) { [Console]::Error.Write($err); return $false }
+    return $true
+}
+function TempPath([string]$path) {
+    $dir = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $dir)) {
+        try { New-Item -ItemType Directory -Force -Path $dir | Out-Null } catch { FailMsg ('irelay: cannot write config: ' + $path) }
+    }
+    return (Join-Path $dir ('.irelay-config-' + [guid]::NewGuid().ToString('N') + '.tmp'))
+}
+function WriteTmp([string]$path, [string]$text, [string]$cfg) {
+    try { WriteText $path $text } catch {
+        Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        FailMsg ('irelay: cannot write config: ' + $cfg)
+    }
+}
+function CommitTemp([string]$tmp, [string]$cfg) {
+    try {
+        Protect $tmp
+        Move-Item -LiteralPath $tmp -Destination $cfg -Force
+    } catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        FailMsg ('irelay: cannot write config: ' + $cfg)
+    }
+}
+function Init([object[]]$a) {
+    $force = $false; $yes = $false
+    $rep = $null; $hostv = $null; $hsh = $null; $hdg = $null
+    $i = 0
+    while ($i -lt $a.Length) {
+        $arg = [string]$a[$i]
+        if ($arg -eq '--force') { $force = $true; $i++; continue }
+        if ($arg -eq '--yes' -or $arg -eq '-y') { $yes = $true; $i++; continue }
+        if ($arg.StartsWith('--rep=')) { $rep = $arg.Substring(6); $i++; continue }
+        if ($arg -eq '--rep') { if ($i + 1 -ge $a.Length) { FailUsage }; $rep = [string]$a[$i + 1]; $i += 2; continue }
+        if ($arg.StartsWith('--host=')) { $hostv = $arg.Substring(7); $i++; continue }
+        if ($arg -eq '--host') { if ($i + 1 -ge $a.Length) { FailUsage }; $hostv = [string]$a[$i + 1]; $i += 2; continue }
+        if ($arg.StartsWith('--switch-host=')) { $hsh = $arg.Substring(14); $i++; continue }
+        if ($arg -eq '--switch-host') { if ($i + 1 -ge $a.Length) { FailUsage }; $hsh = [string]$a[$i + 1]; $i += 2; continue }
+        if ($arg.StartsWith('--switch-digest=')) { $hdg = $arg.Substring(16); $i++; continue }
+        if ($arg -eq '--switch-digest') { if ($i + 1 -ge $a.Length) { FailUsage }; $hdg = [string]$a[$i + 1]; $i += 2; continue }
+        FailUsage
+    }
+    $cfg = ResolveCfg
+    if ((Test-Path -LiteralPath $cfg) -and (-not $force)) { FailMsg ('irelay: config already exists: ' + $cfg) }
+    if ([string]::IsNullOrEmpty($rep)) { $rep = [Environment]::GetEnvironmentVariable('DOCKER_MIRROR_REP') }
+    $inter = -not [Console]::IsInputRedirected
+    if ([string]::IsNullOrEmpty($rep)) {
+        if ((-not $yes) -and $inter) {
+            while ([string]::IsNullOrEmpty($rep)) { $rep = Read-Host 'DOCKER_MIRROR_REP (required)' }
+        } else {
+            FailMsg 'irelay: DOCKER_MIRROR_REP is required'
+        }
+    }
+    if ($null -eq $hostv) {
+        if ((-not $yes) -and $inter) { $hostv = Read-Host 'DOCKER_TRANSPORT_SERVER_HOST (optional, enter to skip)' } else { $hostv = '' }
+    }
+    if ($null -eq $hsh) {
+        if ((-not $yes) -and $inter) { $hsh = Read-Host 'Include registry in mirror tag? (0=no default, 1=yes)' } else { $hsh = '0' }
+        if ([string]::IsNullOrEmpty($hsh)) { $hsh = '0' }
+    }
+    if ($null -eq $hdg) {
+        if ((-not $yes) -and $inter) { $hdg = Read-Host 'Include input digest in mirror tag? (0=no default, 1=yes)' } else { $hdg = '0' }
+        if ([string]::IsNullOrEmpty($hdg)) { $hdg = '0' }
+    }
+    $nl = NewLine2
+    $text = 'DOCKER_MIRROR_REP=' + $rep + $nl + 'DOCKER_TRANSPORT_SERVER_HOST=' + $hostv + $nl + 'DOCKER_MIRROR_TAG_INCLUDE_HOST=' + $hsh + $nl + 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST=' + $hdg + $nl
+    $tmp = TempPath $cfg
+    WriteTmp $tmp $text $cfg
+    if (-not (ValidateCfg $tmp)) { Remove-Item -LiteralPath $tmp -Force; exit 1 }
+    CommitTemp $tmp $cfg
+}
+function Transform([string]$key, [string]$val, [string[]]$lines) {
+    $out = New-Object System.Collections.ArrayList
+    $done = $false
+    foreach ($line in $lines) {
+        $l = $line
+        if ($l.EndsWith([string][char]13)) { $l = $l.Substring(0, $l.Length - 1) }
+        $t = $l.Trim([char]32)
+        $hit = $false
+        if ($t -ne '' -and -not $t.StartsWith('#')) {
+            $eq = $t.IndexOf('=')
+            if ($eq -ge 0) {
+                $k = $t.Substring(0, $eq).Trim([char]32)
+                if ($k -ceq $key) { $hit = $true }
+            }
+        }
+        if ($hit) {
+            if ((-not $done) -and ($val -ne '')) { [void]$out.Add($key + '=' + $val) }
+            $done = $true
+            continue
+        }
+        [void]$out.Add($l)
+    }
+    if ((-not $done) -and ($val -ne '')) { [void]$out.Add($key + '=' + $val) }
+    return $out
+}
+function SetOne([string]$pair) {
+    $eq = $pair.IndexOf('=')
+    if ($eq -lt 0) { FailUsage }
+    $key = $pair.Substring(0, $eq)
+    $val = $pair.Substring($eq + 1)
+    if (-not (Known $key)) { FailMsg ('irelay: unknown config key: ' + $key) }
+    $cfg = ResolveCfg
+    $exists = Test-Path -LiteralPath $cfg
+    if ($exists -and (Test-Path -LiteralPath $cfg -PathType Container)) { FailMsg ('irelay: cannot read config: ' + $cfg) }
+    if ((-not $exists) -and ($val -eq '')) { return }
+    $lines = @()
+    if ($exists) {
+        try { $lines = [System.IO.File]::ReadAllLines($cfg) } catch { FailMsg ('irelay: cannot read config: ' + $cfg) }
+    }
+    $out = Transform $key $val $lines
+    $nl = NewLine2
+    $text = ''
+    foreach ($line in $out) { $text = $text + $line + $nl }
+    $tmp = TempPath $cfg
+    WriteTmp $tmp $text $cfg
+    if ($val -ne '') {
+        if (-not (ValidateCfg $tmp)) { Remove-Item -LiteralPath $tmp -Force; exit 1 }
+    }
+    CommitTemp $tmp $cfg
+}
+function UnsetOne([string]$key) { SetOne ($key + '=') }
+function RawSet($rest) {
+    $r = [Environment]::GetEnvironmentVariable('IR_CFG_RAW')
+    if ((-not [string]::IsNullOrEmpty($r)) -and (-not $r.Contains('"'))) {
+        $m = [regex]::Match($r, '^\s*config\s+set\s+(.+)$')
+        if ($m.Success) { SetOne $m.Groups[1].Value.Trim(); return }
+    }
+    if ($rest.Length -lt 1) { FailUsage }
+    $pair = [string]$rest[0]
+    if ($pair.IndexOf('=') -lt 0) {
+        if ($rest.Length -lt 2) { FailUsage }
+        $pair = ($rest -join '=')
+    }
+    SetOne $pair
+}
+$n = 0
+$ns = [Environment]::GetEnvironmentVariable('IR_CFG_N')
+if (-not [string]::IsNullOrEmpty($ns)) { $n = [int]$ns }
+if ($n -eq 0) { Show; exit 0 }
+$all = @()
+for ($i = 1; $i -le $n; $i++) { $all += [Environment]::GetEnvironmentVariable('IR_CFG_ARG' + $i) }
+$act = [string]$all[0]
+$rest = @()
+if ($all.Length -gt 1) { $rest = @($all[1..($all.Length - 1)]) }
+if ($act -eq 'show') { if ($rest.Length -ne 0) { FailUsage }; Show; exit 0 }
+if ($act -eq 'path') { if ($rest.Length -ne 0) { FailUsage }; GetPath; exit 0 }
+if ($act -eq 'get') { if ($rest.Length -ne 1) { FailUsage }; GetOne ([string]$rest[0]); exit 0 }
+if ($act -eq 'init') { Init $rest; exit 0 }
+if ($act -eq 'set') { RawSet $rest; exit 0 }
+if ($act -eq 'unset') { if ($rest.Length -ne 1) { FailUsage }; UnsetOne ([string]$rest[0]); exit 0 }
+FailUsage
+rem IR_CFG_PS_END

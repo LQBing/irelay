@@ -32,7 +32,7 @@ export LC_ALL
 # ---- frozen messages ------------------------------------------------------
 
 usage_error() {
-    printf 'irelay: usage: irelay push <REF> | irelay pull <REF>\n' >&2
+    printf 'irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>\n' >&2
     exit 1
 }
 
@@ -88,6 +88,21 @@ cannot_read_config() {
     exit 1
 }
 
+config_already_exists() {
+    printf 'irelay: config already exists: %s\n' "$1" >&2
+    exit 1
+}
+
+unknown_config_key() {
+    printf 'irelay: unknown config key: %s\n' "$1" >&2
+    exit 1
+}
+
+cannot_write_config() {
+    printf 'irelay: cannot write config: %s\n' "$1" >&2
+    exit 1
+}
+
 # ---- config file resolution ----------------------------------------------
 # Precedence per setting: non-empty environment variable > config file >
 # default. An EMPTY environment value counts as unset (it falls through to the
@@ -112,19 +127,31 @@ trim_spaces() {
 # Format: one KEY=VALUE per line, split at the FIRST '='; '#'-leading and blank
 # lines ignored; only the four known keys are honoured, unknown keys are
 # silently ignored; a trailing CR is stripped so CRLF works.
+# resolve_config_path -- set rc_resolved to the path used by `config path` and
+# by config init/set/unset. Selection matches install.sh's resolve_config: a
+# non-empty IRELAY_CONFIG wins, otherwise the XDG path, falling back to the
+# legacy $HOME/.irelay/config only when the XDG path is absent AND the legacy
+# file exists. Keeping the two resolvers identical means an install, its
+# post-write --check and --uninstall --purge all name the same file.
+resolve_config_path() {
+    if [ -n "${IRELAY_CONFIG:-}" ]; then
+        rc_resolved=$IRELAY_CONFIG
+        return 0
+    fi
+    rc_resolved="${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config"
+    if [ ! -e "$rc_resolved" ] && [ -e "$HOME/.irelay/config" ]; then
+        rc_resolved="$HOME/.irelay/config"
+    fi
+}
+
 load_config() {
     cfg_rep=''
     cfg_host=''
     cfg_hsh=''
     cfg_hdg=''
 
-    lc_path=${IRELAY_CONFIG:-}
-    if [ -z "$lc_path" ]; then
-        lc_path="${XDG_CONFIG_HOME:-$HOME/.config}/irelay/config"
-        if [ ! -e "$lc_path" ]; then
-            lc_path="$HOME/.irelay/config"
-        fi
-    fi
+    resolve_config_path
+    lc_path=$rc_resolved
 
     [ -e "$lc_path" ] || return 0
     if [ -d "$lc_path" ] || [ ! -r "$lc_path" ]; then
@@ -156,6 +183,286 @@ load_config() {
         esac
     done < "$lc_path"
     return 0
+}
+
+# ---- config subcommand ----------------------------------------------------
+# `config` is a read/write front end over the same file load_config parses.
+# Validation is deliberately not duplicated: a candidate file is written to a
+# temp path and the tool itself is run with --check on it, so the exact same
+# grammar and frozen messages apply.
+
+config_key_known() {
+    case "$1" in
+        DOCKER_MIRROR_REP|DOCKER_TRANSPORT_SERVER_HOST|DOCKER_MIRROR_TAG_INCLUDE_HOST|DOCKER_MIRROR_TAG_INCLUDE_DIGEST)
+            return 0 ;;
+    esac
+    return 1
+}
+
+# effective_value VAR CFGVALUE -- set EV_VALUE and EV_SOURCE. A non-empty
+# environment variable wins (env), then a non-empty config-file value (config),
+# otherwise the value is empty and the source is default.
+effective_value() {
+    ev_var=$1
+    ev_cfg=$2
+    eval "ev_env=\${$ev_var:-}"
+    if [ -n "$ev_env" ]; then
+        EV_VALUE=$ev_env
+        EV_SOURCE=env
+    elif [ -n "$ev_cfg" ]; then
+        EV_VALUE=$ev_cfg
+        EV_SOURCE=config
+    else
+        EV_VALUE=''
+        EV_SOURCE=default
+    fi
+}
+
+config_cmd_show() {
+    load_config
+
+    effective_value DOCKER_MIRROR_REP "$cfg_rep"
+    csv=$EV_VALUE; css=$EV_SOURCE
+    [ -n "$csv" ] || csv='(unset)'
+    printf 'DOCKER_MIRROR_REP=%s (%s)\n' "$csv" "$css"
+
+    effective_value DOCKER_TRANSPORT_SERVER_HOST "$cfg_host"
+    csv=$EV_VALUE; css=$EV_SOURCE
+    [ -n "$csv" ] || csv='(empty)'
+    printf 'DOCKER_TRANSPORT_SERVER_HOST=%s (%s)\n' "$csv" "$css"
+
+    effective_value DOCKER_MIRROR_TAG_INCLUDE_HOST "$cfg_hsh"
+    csv=$EV_VALUE; css=$EV_SOURCE
+    [ -n "$csv" ] || csv=0
+    printf 'DOCKER_MIRROR_TAG_INCLUDE_HOST=%s (%s)\n' "$csv" "$css"
+
+    effective_value DOCKER_MIRROR_TAG_INCLUDE_DIGEST "$cfg_hdg"
+    csv=$EV_VALUE; css=$EV_SOURCE
+    [ -n "$csv" ] || csv=0
+    printf 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST=%s (%s)\n' "$csv" "$css"
+}
+
+config_cmd_path() {
+    resolve_config_path
+    printf '%s\n' "$rc_resolved"
+}
+
+config_cmd_get() {
+    cg_key=$1
+    config_key_known "$cg_key" || unknown_config_key "$cg_key"
+    load_config
+    case "$cg_key" in
+        DOCKER_MIRROR_REP)                effective_value DOCKER_MIRROR_REP "$cfg_rep" ;;
+        DOCKER_TRANSPORT_SERVER_HOST)     effective_value DOCKER_TRANSPORT_SERVER_HOST "$cfg_host" ;;
+        DOCKER_MIRROR_TAG_INCLUDE_HOST)   effective_value DOCKER_MIRROR_TAG_INCLUDE_HOST "$cfg_hsh" ;;
+        DOCKER_MIRROR_TAG_INCLUDE_DIGEST) effective_value DOCKER_MIRROR_TAG_INCLUDE_DIGEST "$cfg_hdg" ;;
+    esac
+    [ -n "$EV_VALUE" ] && printf '%s\n' "$EV_VALUE"
+    return 0
+}
+
+config_cmd_init() {
+    cii_force=0
+    cii_yes=0
+    cii_rep=''
+    cii_rep_set=0
+    cii_host=''
+    cii_host_set=0
+    cii_hsh=''
+    cii_hsh_set=0
+    cii_hdg=''
+    cii_hdg_set=0
+
+    while [ "$#" -gt 0 ]; do
+        cii_arg=$1
+        case "$cii_arg" in
+            --force) cii_force=1; shift ;;
+            --yes|-y) cii_yes=1; shift ;;
+            --rep) [ "$#" -ge 2 ] || usage_error; cii_rep=$2; cii_rep_set=1; shift 2 ;;
+            --rep=*) cii_rep=${cii_arg#*=}; cii_rep_set=1; shift ;;
+            --host) [ "$#" -ge 2 ] || usage_error; cii_host=$2; cii_host_set=1; shift 2 ;;
+            --host=*) cii_host=${cii_arg#*=}; cii_host_set=1; shift ;;
+            --switch-host) [ "$#" -ge 2 ] || usage_error; cii_hsh=$2; cii_hsh_set=1; shift 2 ;;
+            --switch-host=*) cii_hsh=${cii_arg#*=}; cii_hsh_set=1; shift ;;
+            --switch-digest) [ "$#" -ge 2 ] || usage_error; cii_hdg=$2; cii_hdg_set=1; shift 2 ;;
+            --switch-digest=*) cii_hdg=${cii_arg#*=}; cii_hdg_set=1; shift ;;
+            *) usage_error ;;
+        esac
+    done
+
+    resolve_config_path
+    cii_path=$rc_resolved
+
+    if [ -e "$cii_path" ] && [ "$cii_force" -ne 1 ]; then
+        config_already_exists "$cii_path"
+    fi
+
+    if [ "$cii_rep_set" -eq 0 ] && [ -n "${DOCKER_MIRROR_REP:-}" ]; then
+        cii_rep=$DOCKER_MIRROR_REP
+    fi
+    if [ -z "$cii_rep" ]; then
+        if [ "$cii_yes" -eq 0 ] && [ -t 0 ]; then
+            while :; do
+                printf 'DOCKER_MIRROR_REP (required): ' >&2
+                IFS= read -r cii_rep || cii_rep=''
+                [ -n "$cii_rep" ] && break
+                printf 'DOCKER_MIRROR_REP must not be empty, please retry.\n' >&2
+            done
+        else
+            rep_required
+        fi
+    fi
+
+    if [ "$cii_host_set" -eq 0 ] && [ "$cii_yes" -eq 0 ] && [ -t 0 ]; then
+        printf 'DOCKER_TRANSPORT_SERVER_HOST (optional, enter to skip): ' >&2
+        IFS= read -r cii_host || cii_host=''
+    fi
+    if [ "$cii_hsh_set" -eq 0 ]; then
+        if [ "$cii_yes" -eq 0 ] && [ -t 0 ]; then
+            printf 'Include registry in mirror tag? (0=no default, 1=yes): ' >&2
+            IFS= read -r cii_hsh || cii_hsh=''
+        fi
+        [ -n "$cii_hsh" ] || cii_hsh=0
+    fi
+    if [ "$cii_hdg_set" -eq 0 ]; then
+        if [ "$cii_yes" -eq 0 ] && [ -t 0 ]; then
+            printf 'Include input digest in mirror tag? (0=no default, 1=yes): ' >&2
+            IFS= read -r cii_hdg || cii_hdg=''
+        fi
+        [ -n "$cii_hdg" ] || cii_hdg=0
+    fi
+    [ -n "$cii_host" ] || cii_host=''
+
+    cii_dir=$(dirname "$cii_path")
+    mkdir -p "$cii_dir" || cannot_write_config "$cii_path"
+    cii_tmp="$cii_path.tmp.$$"
+
+    if ! ( umask 077
+        {
+            printf 'DOCKER_MIRROR_REP=%s\n' "$cii_rep"
+            printf 'DOCKER_TRANSPORT_SERVER_HOST=%s\n' "$cii_host"
+            printf 'DOCKER_MIRROR_TAG_INCLUDE_HOST=%s\n' "$cii_hsh"
+            printf 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST=%s\n' "$cii_hdg"
+        } > "$cii_tmp"
+    ); then
+        rm -f "$cii_tmp"
+        cannot_write_config "$cii_path"
+    fi
+    chmod 600 "$cii_tmp" 2>/dev/null || true
+
+    if ( unset DOCKER_MIRROR_REP DOCKER_TRANSPORT_SERVER_HOST DOCKER_MIRROR_TAG_INCLUDE_HOST DOCKER_MIRROR_TAG_INCLUDE_DIGEST
+         IRELAY_CONFIG="$cii_tmp" "$IR_SELF" --check >/dev/null ); then
+        mv -f "$cii_tmp" "$cii_path" || { rm -f "$cii_tmp"; cannot_write_config "$cii_path"; }
+    else
+        rm -f "$cii_tmp"
+        exit 1
+    fi
+}
+
+config_cmd_set() {
+    cst_arg=$1
+    case "$cst_arg" in
+        *=*) : ;;
+        *) usage_error ;;
+    esac
+    cst_key=${cst_arg%%=*}
+    cst_val=${cst_arg#*=}
+    config_key_known "$cst_key" || unknown_config_key "$cst_key"
+
+    resolve_config_path
+    cst_path=$rc_resolved
+
+    if [ -e "$cst_path" ]; then
+        if [ -d "$cst_path" ] || [ ! -r "$cst_path" ]; then
+            cannot_read_config "$cst_path"
+        fi
+        cst_src=$cst_path
+    else
+        cst_src=/dev/null
+        [ -n "$cst_val" ] || return 0
+    fi
+
+    cst_dir=$(dirname "$cst_path")
+    mkdir -p "$cst_dir" || cannot_write_config "$cst_path"
+    cst_tmp="$cst_path.tmp.$$"
+    if [ -n "$cst_val" ]; then cst_write=1; else cst_write=0; fi
+
+    if ! ( umask 077
+        awk -v key="$cst_key" -v val="$cst_val" -v wr="$cst_write" '
+            {
+                line = $0
+                sub(/\r$/, "", line)
+                t = line
+                sub(/^ +/, "", t); sub(/ +$/, "", t)
+                hit = 0
+                if (t != "" && substr(t, 1, 1) != "#") {
+                    eq = index(t, "=")
+                    if (eq > 0) {
+                        k = substr(t, 1, eq - 1)
+                        sub(/^ +/, "", k); sub(/ +$/, "", k)
+                        if (k == key) hit = 1
+                    }
+                }
+                if (hit) {
+                    if (!done && wr == 1) print key "=" val
+                    done = 1
+                    next
+                }
+                print line
+            }
+            END { if (!done && wr == 1) print key "=" val }
+        ' "$cst_src" > "$cst_tmp"
+    ); then
+        rm -f "$cst_tmp"
+        cannot_write_config "$cst_path"
+    fi
+    chmod 600 "$cst_tmp" 2>/dev/null || true
+
+    if [ "$cst_write" -eq 1 ]; then
+        if ( unset DOCKER_MIRROR_REP DOCKER_TRANSPORT_SERVER_HOST DOCKER_MIRROR_TAG_INCLUDE_HOST DOCKER_MIRROR_TAG_INCLUDE_DIGEST
+             IRELAY_CONFIG="$cst_tmp" "$IR_SELF" --check >/dev/null ); then
+            :
+        else
+            rm -f "$cst_tmp"
+            exit 1
+        fi
+    fi
+
+    mv -f "$cst_tmp" "$cst_path" || { rm -f "$cst_tmp"; cannot_write_config "$cst_path"; }
+}
+
+config_cmd_unset() {
+    config_cmd_set "$1="
+}
+
+config_dispatch() {
+    if [ "$#" -eq 0 ]; then
+        config_cmd_show
+        return 0
+    fi
+    cfd_action=$1
+    shift
+    case "$cfd_action" in
+        show)
+            [ "$#" -eq 0 ] || usage_error
+            config_cmd_show ;;
+        path)
+            [ "$#" -eq 0 ] || usage_error
+            config_cmd_path ;;
+        get)
+            [ "$#" -eq 1 ] || usage_error
+            config_cmd_get "$1" ;;
+        init)
+            config_cmd_init "$@" ;;
+        set)
+            [ "$#" -eq 1 ] || usage_error
+            config_cmd_set "$1" ;;
+        unset)
+            [ "$#" -eq 1 ] || usage_error
+            config_cmd_unset "$1" ;;
+        *)
+            usage_error ;;
+    esac
 }
 
 # ---- grammar helpers ------------------------------------------------------
@@ -623,13 +930,22 @@ main() {
     #   1 argument count / subcommand, 2 HOST switch, 3 DIGEST switch,
     #   4 DOCKER_MIRROR_REP presence, 5 DOCKER_MIRROR_REP syntax,
     #   6 REF parse, 7 encoded length (build_mirror).
-    # Only push/pull/--check are subcommands; -h/--help land in the
+    # Only push/pull/--check/config are subcommands; -h/--help land in the
     # unknown-subcommand branch, while `push -h` reaches the parser as an
     # invalid reference. --check takes no REF and stops after step 5.
+    IR_SELF=$0
+    if [ ! -f "$IR_SELF" ]; then
+        IR_SELF=$(command -v "$IR_SELF" 2>/dev/null) || IR_SELF=$0
+    fi
+
     if [ "$#" -lt 1 ]; then usage_error; fi
     ir_sub=$1
     shift
     case "$ir_sub" in
+        config)
+            config_dispatch "$@"
+            exit 0
+            ;;
         push|pull)
             if [ "$#" -ne 1 ]; then usage_error; fi
             ;;

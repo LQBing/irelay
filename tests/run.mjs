@@ -57,6 +57,14 @@ const FIXTURE_TOKENS = {
     path: 'unknown.cfg',
     content: '# a comment line\n\nUNKNOWN_KEY=ignored\n   \nDOCKER_MIRROR_REP=registry.example.com/ns/img\n',
   },
+  '@CFG_ALL@': {
+    path: 'all.cfg',
+    content: 'DOCKER_MIRROR_REP=registry.example.com/ns/img\nDOCKER_TRANSPORT_SERVER_HOST=root@relay.example\nDOCKER_MIRROR_TAG_INCLUDE_HOST=1\nDOCKER_MIRROR_TAG_INCLUDE_DIGEST=1\n',
+  },
+  '@CFG_DUP@': {
+    path: 'dup.cfg',
+    content: 'DOCKER_MIRROR_REP=registry.example.com/first/img\nDOCKER_MIRROR_REP=registry.example.com/last/img\n',
+  },
   '@CFG_CRLF@': {
     path: 'crlf.cfg',
     content: 'DOCKER_MIRROR_REP=registry.example.com/ns/img\r\nDOCKER_MIRROR_TAG_INCLUDE_HOST=0\r\n',
