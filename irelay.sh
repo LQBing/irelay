@@ -5,13 +5,14 @@
 # function-scoped variables, no arrays, no ANSI-C quoting, no substring
 # slicing). LF line endings. See docs/SPEC.md and docs/irelay-design.md.
 #
-# This file currently implements CLI dispatch, the frozen validation order,
-# environment validation (both tag switches and DOCKER_MIRROR_REP), reference
-# parsing, CANON composition, tag escaping and the 128-character length rule.
-# A valid reference is accepted silently (exit 0); the docker push/pull
-# pipelines and the single MIRROR_TAG stdout line arrive in later todos. Every
-# controlled failure exits 1 with a frozen message, writes zero bytes to stdout
-# and never invokes docker.
+# This file implements CLI dispatch, the frozen validation order, environment
+# validation (both tag switches and DOCKER_MIRROR_REP), reference parsing,
+# CANON composition, tag escaping, the 128-character length rule, the
+# `push` pipeline (pull -> tag -> push) and the `pull` pipeline (mirror pull,
+# at most one relay restock over ssh with its exit code ignored, one retry,
+# then tag back to <name:tag>). Success prints exactly one MIRROR_TAG stdout
+# line. Every controlled failure exits 1 with a frozen message, writes zero
+# bytes to stdout and, for validation failures, never invokes docker.
 #
 # CRITICAL: `Foo/bar:1` is a LEGAL reference. docker's splitDockerDomain treats
 # a first slash-separated element that is not all-lowercase as the registry
@@ -61,6 +62,21 @@ invalid_rep() {
 tag_too_long() {
     # $1 = UN-truncated encoded length (never the shortened one)
     printf 'irelay: mirror tag too long: %s > 128\n' "$1" >&2
+    exit 1
+}
+
+pull_failed() {
+    printf 'irelay: docker pull failed: %s\n' "$1" >&2
+    exit 1
+}
+
+tag_failed() {
+    printf 'irelay: docker tag failed: %s -> %s\n' "$1" "$2" >&2
+    exit 1
+}
+
+push_failed() {
+    printf 'irelay: docker push failed: %s\n' "$1" >&2
     exit 1
 }
 
@@ -460,6 +476,45 @@ build_mirror() {
     IR_MIRROR=$bm_rep:$IR_MIRROR_TAG
 }
 
+# ---- docker pipelines -----------------------------------------------------
+
+# push_image REF -- pull REF as given, retag it to IR_MIRROR, push the mirror.
+# Every docker stdout is redirected to stderr so the tool's stdout carries only
+# the final MIRROR_TAG line. The first failing step stops the pipeline with its
+# frozen message; nothing is printed to stdout on any failure.
+push_image() {
+    pi_ref=$1
+    docker pull "$pi_ref" >&2 || pull_failed "$pi_ref"
+    docker tag "$pi_ref" "$IR_MIRROR" >&2 || tag_failed "$pi_ref" "$IR_MIRROR"
+    docker push "$IR_MIRROR" >&2 || push_failed "$IR_MIRROR"
+    printf 'MIRROR_TAG=%s\n' "$IR_MIRROR_TAG"
+}
+
+# pull_image REF -- pull IR_MIRROR; on a miss with a configured relay host run
+# the restock over ssh exactly once (stdout to stderr, exit code discarded) and
+# retry the pull exactly once; then tag IR_MIRROR back to <NAME>:<TAG> and print
+# the single MIRROR_TAG line. No host or a still-failing retry exits 1 through
+# pull_failed; a failed tag exits 1 through tag_failed. Nothing reaches stdout
+# except the final MIRROR_TAG line.
+pull_image() {
+    pi_ref=$1
+    pi_mirror=$IR_MIRROR
+    pi_name_tag=$IR_DOMAIN/$IR_PATH:$IR_TAG
+
+    if ! docker pull "$pi_mirror" >&2; then
+        pi_host=${DOCKER_TRANSPORT_SERVER_HOST:-}
+        if [ -n "$pi_host" ]; then
+            ssh "$pi_host" "sh -l -c 'irelay push $pi_ref'" >&2 || true
+            docker pull "$pi_mirror" >&2 || pull_failed "$pi_mirror"
+        else
+            pull_failed "$pi_mirror"
+        fi
+    fi
+
+    docker tag "$pi_mirror" "$pi_name_tag" >&2 || tag_failed "$pi_mirror" "$pi_name_tag"
+    printf 'MIRROR_TAG=%s\n' "$IR_MIRROR_TAG"
+}
+
 # ---- entry point ----------------------------------------------------------
 
 main() {
@@ -495,9 +550,10 @@ main() {
     parse_ref "$1"
     build_mirror "$IR_REP"
 
-    # Placeholder for a valid, short reference: print nothing and exit 0. The
-    # docker push/pull pipelines (and the one MIRROR_TAG stdout line) are
-    # added in later todos.
+    case "$ir_sub" in
+        push) push_image "$1" ;;
+        pull) pull_image "$1" ;;
+    esac
     exit 0
 }
 
