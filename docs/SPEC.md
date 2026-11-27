@@ -18,7 +18,7 @@
 - `irelay config path`：输出解析后的配置文件路径（无论文件是否存在），恰好一行。
 - `irelay config get <KEY>`：输出生效值（非空环境变量 > 配置文件）后跟换行；未设置或为空时输出 0 字节；未知键报 `irelay: unknown config key: <key>`，退出 1。
 - `irelay config init [--force] [--yes] [--rep=<v>] [--host=<v>] [--switch-host=<0|1>] [--switch-digest=<0|1>]`：创建配置文件；仅在 stdin 是 TTY 时交互询问（不读取 `/dev/tty`）。非交互时必须提供 REP（`--rep` 或非空 `DOCKER_MIRROR_REP`），否则报既有 `irelay: DOCKER_MIRROR_REP is required`。HOST/开关缺省为空/`0`。文件已存在且无 `--force` 时报 `irelay: config already exists: <path>`，退出 1。
-- `irelay config set <KEY=VALUE>`：一次一个键值对；不含 `=` 为用法错误；`KEY=` 删除该键且跳过校验；未知键报 `irelay: unknown config key: <key>`；其余取值先校验后写入。
+- `irelay config set <KEY=VALUE>`：恰好一个参数；写成 `set KEY VALUE`（两个参数）或 `KEY=VALUE extra`（多余参数）均为用法错误，退出 1 且不改动文件；不含 `=` 也为用法错误；`KEY=` 删除该键且跳过校验；未知键报 `irelay: unknown config key: <key>`；其余取值先校验后写入，因校验要求合法 REP，全新机器需先运行 `config init`（`set KEY=` 与 `unset` 不需要）。
 - `irelay config unset <KEY>`：删除该键（不校验）；文件或键不存在均为成功 no-op；未知键同 `set` 报未知键消息。
 - 冻结用法行（含 config 家族）：
   `irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>`

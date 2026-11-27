@@ -335,7 +335,9 @@ config_cmd_init() {
 
     cii_dir=$(dirname "$cii_path")
     mkdir -p "$cii_dir" || cannot_write_config "$cii_path"
-    cii_tmp="$cii_path.tmp.$$"
+    # Same directory as the destination so the final mv is an atomic rename;
+    # mktemp yields an unpredictable name created with 0600.
+    cii_tmp=$(mktemp "$cii_dir/.irelay-config.XXXXXX") || cannot_write_config "$cii_path"
 
     if ! ( umask 077
         {
@@ -384,11 +386,15 @@ config_cmd_set() {
 
     cst_dir=$(dirname "$cst_path")
     mkdir -p "$cst_dir" || cannot_write_config "$cst_path"
-    cst_tmp="$cst_path.tmp.$$"
+    cst_tmp=$(mktemp "$cst_dir/.irelay-config.XXXXXX") || cannot_write_config "$cst_path"
     if [ -n "$cst_val" ]; then cst_write=1; else cst_write=0; fi
 
+    # Pass key/value/flag through the environment: awk -v interprets backslash
+    # escapes, which would corrupt values such as DOM\user, while ENVIRON hands
+    # the bytes over verbatim (matching the Windows implementation).
     if ! ( umask 077
-        awk -v key="$cst_key" -v val="$cst_val" -v wr="$cst_write" '
+        IR_KEY=$cst_key IR_VAL=$cst_val IR_WR=$cst_write awk '
+            BEGIN { key=ENVIRON["IR_KEY"]; val=ENVIRON["IR_VAL"]; wr=ENVIRON["IR_WR"] }
             {
                 line = $0
                 sub(/\r$/, "", line)

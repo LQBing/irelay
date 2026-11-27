@@ -14,6 +14,7 @@ $Bat = Join-Path $Root 'irelay.bat'
 $Work = Join-Path ([System.IO.Path]::GetTempPath()) ('irelay-cfg-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 
+$Usage = 'irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>'
 $SavedAppData = $env:APPDATA
 $SavedConfig = $env:IRELAY_CONFIG
 $SavedDocker = @{}
@@ -36,7 +37,7 @@ function RunCapture([string[]]$argv) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $env:ComSpec
     $line = '/c ""' + $Bat + '"'
-    if ($argv.Count -gt 0) { $line += ' ' + ($argv -join ' ') }
+    foreach ($a in $argv) { if ($a -eq '') { $line += ' ""' } else { $line += ' ' + $a } }
     $line += '"'
     $psi.Arguments = $line
     $psi.UseShellExecute = $false
@@ -57,7 +58,7 @@ function WriteConfigText([string]$p, [string]$text) {
     [System.IO.File]::WriteAllText($p, $text, $enc)
 }
 function AssertNoLeftovers([string]$label) {
-    $left = @(Get-ChildItem -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*.tmp*' -or $_.Name -like '.irelay-config-*' })
+    $left = @(Get-ChildItem -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*.tmp*' -or $_.Name -like '.irelay-config*' })
     AssertEq $label $left.Count 0
 }
 
@@ -185,6 +186,40 @@ try {
 
     # ---- 11. no temp files left behind after set/unset
     AssertNoLeftovers 'no temp files left behind after set/unset'
+
+    # ---- 12. set requires exactly one KEY=VALUE argument
+    WriteConfigText $Cfg ('DOCKER_MIRROR_REP=registry.example.com/ns/img' + $NL + 'DOCKER_MIRROR_TAG_INCLUDE_HOST=0' + $NL)
+    $before = FileHash $Cfg
+    $r = RunCapture @('config', 'set', 'DOCKER_MIRROR_TAG_INCLUDE_HOST', '1')
+    AssertEq 'set two args exit 1' $r.Exit 1
+    AssertEq 'set two args frozen usage' $r.Err ($Usage + $NL)
+    AssertEq 'set two args leaves the file untouched' (FileHash $Cfg) $before
+    $r = RunCapture @('config', 'set', 'DOCKER_MIRROR_TAG_INCLUDE_HOST=1', 'extra')
+    AssertEq 'set extra arg exit 1' $r.Exit 1
+    AssertEq 'set extra arg frozen usage' $r.Err ($Usage + $NL)
+    AssertEq 'set extra arg leaves the file untouched' (FileHash $Cfg) $before
+
+    # ---- 13. backslashes in values are written and read verbatim
+    $r = RunCapture @('config', 'set', 'DOCKER_TRANSPORT_SERVER_HOST=DOM\user')
+    AssertEq 'set backslash exit 0' $r.Exit 0
+    $after = ReadText $Cfg
+    AssertTrue 'set writes backslash verbatim' $after.Contains('DOCKER_TRANSPORT_SERVER_HOST=DOM\user' + $NL) $after
+    $r = RunCapture @('config', 'get', 'DOCKER_TRANSPORT_SERVER_HOST')
+    AssertEq 'get returns backslash verbatim' $r.Out ('DOM\user' + $NL)
+
+    # ---- 14. an explicit empty argument differs from no argument
+    $r = RunCapture @('config', '')
+    AssertEq 'config empty arg exit 1' $r.Exit 1
+    AssertEq 'config empty arg frozen usage' $r.Err ($Usage + $NL)
+    $r = RunCapture @('config', 'get', '')
+    AssertEq 'config get empty key exit 1' $r.Exit 1
+    AssertEq 'config get empty key message' $r.Err ('irelay: unknown config key: ' + $NL)
+    $r = RunCapture @('config')
+    AssertEq 'config without args still shows' $r.Exit 0
+    AssertEq 'config without args prints four lines' (($r.Out -split $NL).Count) 5
+
+    # ---- 15. no temp files left behind after the new write paths
+    AssertNoLeftovers 'no temp files left behind after arity/backslash writes'
 } finally {
     $env:APPDATA = $SavedAppData
     $env:IRELAY_CONFIG = $SavedConfig

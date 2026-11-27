@@ -25,6 +25,7 @@ CFG="$WORK/config"
 export IRELAY_CONFIG="$CFG"
 unset DOCKER_MIRROR_REP DOCKER_TRANSPORT_SERVER_HOST DOCKER_MIRROR_TAG_INCLUDE_HOST DOCKER_MIRROR_TAG_INCLUDE_DIGEST
 
+USAGE='irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>'
 PASS=0
 FAIL=0
 
@@ -136,7 +137,7 @@ assert_eq "invalid REP with --force exit 1" "$RC" "1"
 assert_eq "invalid REP with --force does not modify" "$(cksum "$CFG")" "$before"
 
 # ---- 5. no temp files left behind
-leftovers=$(find "$WORK" -name '*.tmp.*' -o -name '.irelay-config-*' | wc -l | tr -d ' ')
+leftovers=$(find "$WORK" -name '*.tmp*' -o -name '.irelay-config*' | wc -l | tr -d ' ')
 assert_eq "no temp files left behind" "$leftovers" "0"
 
 # ---- 6. set preserves comments/unknown lines and collapses duplicates
@@ -203,8 +204,42 @@ assert_eq "set appends an absent key" "$(grep '^DOCKER_TRANSPORT_SERVER_HOST=' "
 assert_eq "set append keeps the original key" "$(grep '^DOCKER_MIRROR_REP=' "$CFG")" "DOCKER_MIRROR_REP=registry.example.com/ns/img"
 
 # ---- 11. no temp files left behind after set/unset
-leftovers=$(find "$WORK" -name '*.tmp.*' -o -name '.irelay-config-*' | wc -l | tr -d ' ')
+leftovers=$(find "$WORK" -name '*.tmp*' -o -name '.irelay-config*' | wc -l | tr -d ' ')
 assert_eq "no temp files left behind after set/unset" "$leftovers" "0"
+
+# ---- 12. set requires exactly one KEY=VALUE argument
+printf 'DOCKER_MIRROR_REP=registry.example.com/ns/img\nDOCKER_MIRROR_TAG_INCLUDE_HOST=0\n' > "$CFG"
+before=$(cksum "$CFG")
+run_capture config set DOCKER_MIRROR_TAG_INCLUDE_HOST 1
+assert_eq "set two args exit 1" "$RC" "1"
+assert_eq "set two args frozen usage" "$ERR_TEXT" "$USAGE"
+assert_eq "set two args leaves the file untouched" "$(cksum "$CFG")" "$before"
+run_capture config set DOCKER_MIRROR_TAG_INCLUDE_HOST=1 extra
+assert_eq "set extra arg exit 1" "$RC" "1"
+assert_eq "set extra arg frozen usage" "$ERR_TEXT" "$USAGE"
+assert_eq "set extra arg leaves the file untouched" "$(cksum "$CFG")" "$before"
+
+# ---- 13. backslashes in values are written and read verbatim
+run_capture config set 'DOCKER_TRANSPORT_SERVER_HOST=DOM\user'
+assert_eq "set backslash exit 0" "$RC" "0"
+assert_eq "set writes backslash verbatim" "$(grep '^DOCKER_TRANSPORT_SERVER_HOST=' "$CFG")" 'DOCKER_TRANSPORT_SERVER_HOST=DOM\user'
+run_capture config get DOCKER_TRANSPORT_SERVER_HOST
+assert_eq "get returns backslash verbatim" "$OUT_TEXT" 'DOM\user'
+
+# ---- 14. an explicit empty argument differs from no argument
+run_capture config ""
+assert_eq "config empty arg exit 1" "$RC" "1"
+assert_eq "config empty arg frozen usage" "$ERR_TEXT" "$USAGE"
+run_capture config get ""
+assert_eq "config get empty key exit 1" "$RC" "1"
+assert_eq "config get empty key message" "$ERR_TEXT" "irelay: unknown config key: "
+run_capture config
+assert_eq "config without args still shows" "$RC" "0"
+assert_eq "config without args prints four lines" "$(printf '%s\n' "$OUT_TEXT" | wc -l | tr -d ' ')" "4"
+
+# ---- 15. no temp files left behind after the new write paths
+leftovers=$(find "$WORK" -name '*.tmp*' -o -name '.irelay-config*' | wc -l | tr -d ' ')
+assert_eq "no temp files left behind after arity/backslash writes" "$leftovers" "0"
 
 printf '%s assertions: %s passed / %s failed\n' "$((PASS + FAIL))" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -61,7 +61,9 @@ irelay config unset DOCKER_MIRROR_TAG_INCLUDE_DIGEST
 
 `config init/set` 会先在同目录写候选文件，并用 `IRELAY_CONFIG=<候选>` 跑一次 `irelay --check`；只有校验通过才原子替换正式文件（Unix 600/LF，Windows 仅当前用户 ACL/CRLF/无 BOM）。校验失败时正式文件保持不变。`config unset` 和 `set KEY=` 不做校验。
 
-> Windows cmd 会把未加引号的 `KEY=VALUE` 中的 `=` 当作参数分隔符；工具会从原始命令行恢复该键值对，因此 `irelay config set KEY=VALUE` 可直接使用。含空格的键值请整体加引号。
+`config set` 只接受**一个** `KEY=VALUE` 参数：`irelay config set KEY=VALUE`。值中含空格时必须把整个键值对加引号，例如 `irelay config set "DOCKER_TRANSPORT_SERVER_HOST=root@relay example"`；写成 `irelay config set KEY VALUE`（两个参数）或 `irelay config set KEY=VALUE extra`（多余参数）都是用法错误，退出 1 且不改动文件。
+
+`config set` 写入前会用 `--check` 校验候选配置，而校验要求存在合法的 `DOCKER_MIRROR_REP`，因此全新机器上请先运行 `irelay config init`（或先设置 REP），否则任何键的 `set` 都会因缺少 REP 失败。`config set KEY=` 与 `config unset` 不做校验，不需要已有 REP。
 
 ## 使用
 

@@ -70,15 +70,13 @@ rem multi-line `config` report reaches the caller unchanged. IR_SELF lets the
 rem embedded script locate this file and re-run itself with --check on a
 rem candidate config (validation is not duplicated).
 :cfg_dispatch
-set "IR_CFG_RAW=%*"
-set "IR_CFG_N=0"
-:cfg_collect
-if "%~1"=="" goto cfg_exec
-set /a IR_CFG_N+=1
-call set "IR_CFG_ARG%%IR_CFG_N%%=%~1"
-shift
-goto cfg_collect
-:cfg_exec
+rem The original command line is passed verbatim and re-tokenized in
+rem PowerShell. cmd splits batch positional parameters (%1..%9) at '=' as
+rem well as at spaces/tabs, so `config set KEY=VALUE` arrives as two
+rem positional arguments; the raw line keeps the '=' intact so the pair can
+rem be recovered exactly. Tokenizing here (spaces/tabs only, double quotes
+rem grouped) gives the same argv as the sh implementation sees.
+set "IR_CFG_CMDLINE=%*"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$l=Get-Content -LiteralPath $env:IR_SELF; $b=-1;$e=-1; for($i=0;$i -lt $l.Length;$i++){ if($l[$i] -ceq 'rem IR_CFG_PS_BEGIN'){$b=$i}; if($l[$i] -ceq 'rem IR_CFG_PS_END'){$e=$i;break} }; if($b -lt 0 -or $e -lt 0){[Console]::Error.WriteLine('irelay: internal error: config script not found');exit 2}; $s=($l[($b+1)..($e-1)]) -join [char]10; Invoke-Expression $s"
 exit /b %ERRORLEVEL%
 
@@ -482,34 +480,37 @@ function SetOne([string]$pair) {
     CommitTemp $tmp $cfg
 }
 function UnsetOne([string]$key) { SetOne ($key + '=') }
-function RawSet($rest) {
-    $r = [Environment]::GetEnvironmentVariable('IR_CFG_RAW')
-    if ((-not [string]::IsNullOrEmpty($r)) -and (-not $r.Contains('"'))) {
-        $m = [regex]::Match($r, '^\s*config\s+set\s+(.+)$')
-        if ($m.Success) { SetOne $m.Groups[1].Value.Trim(); return }
+# SplitArgs re-tokenizes the original command line exactly like the sh leg:
+# spaces and tabs separate arguments, double quotes group, and a quoted empty
+# string yields an empty argument (never silently dropped).
+function SplitArgs([string]$line) {
+    $tokens = New-Object System.Collections.ArrayList
+    $cur = New-Object System.Text.StringBuilder
+    $inq = $false
+    $has = $false
+    foreach ($ch in $line.ToCharArray()) {
+        if ($ch -ceq [char]34) { $inq = -not $inq; $has = $true; continue }
+        if ((-not $inq) -and (($ch -ceq [char]32) -or ($ch -ceq [char]9))) {
+            if ($has -or ($cur.Length -gt 0)) { [void]$tokens.Add($cur.ToString()); [void]$cur.Clear(); $has = $false }
+            continue
+        }
+        [void]$cur.Append($ch); $has = $true
     }
-    if ($rest.Length -lt 1) { FailUsage }
-    $pair = [string]$rest[0]
-    if ($pair.IndexOf('=') -lt 0) {
-        if ($rest.Length -lt 2) { FailUsage }
-        $pair = ($rest -join '=')
-    }
-    SetOne $pair
+    if ($has -or ($cur.Length -gt 0)) { [void]$tokens.Add($cur.ToString()) }
+    return ,$tokens.ToArray()
 }
-$n = 0
-$ns = [Environment]::GetEnvironmentVariable('IR_CFG_N')
-if (-not [string]::IsNullOrEmpty($ns)) { $n = [int]$ns }
-if ($n -eq 0) { Show; exit 0 }
-$all = @()
-for ($i = 1; $i -le $n; $i++) { $all += [Environment]::GetEnvironmentVariable('IR_CFG_ARG' + $i) }
-$act = [string]$all[0]
+$argv = SplitArgs ([Environment]::GetEnvironmentVariable('IR_CFG_CMDLINE'))
+if ($argv.Length -lt 1) { FailUsage }
+if ([string]$argv[0] -cne 'config') { FailUsage }
+if ($argv.Length -eq 1) { Show; exit 0 }
+$act = [string]$argv[1]
 $rest = @()
-if ($all.Length -gt 1) { $rest = @($all[1..($all.Length - 1)]) }
+if ($argv.Length -gt 2) { $rest = @($argv[2..($argv.Length - 1)]) }
 if ($act -eq 'show') { if ($rest.Length -ne 0) { FailUsage }; Show; exit 0 }
 if ($act -eq 'path') { if ($rest.Length -ne 0) { FailUsage }; GetPath; exit 0 }
 if ($act -eq 'get') { if ($rest.Length -ne 1) { FailUsage }; GetOne ([string]$rest[0]); exit 0 }
 if ($act -eq 'init') { Init $rest; exit 0 }
-if ($act -eq 'set') { RawSet $rest; exit 0 }
+if ($act -eq 'set') { if ($rest.Length -ne 1) { FailUsage }; SetOne ([string]$rest[0]); exit 0 }
 if ($act -eq 'unset') { if ($rest.Length -ne 1) { FailUsage }; UnsetOne ([string]$rest[0]); exit 0 }
 FailUsage
 rem IR_CFG_PS_END
