@@ -2,9 +2,9 @@
 #
 # Downloads irelay.bat from GitHub raw (or OSS with -PreferOss), verifies it
 # against SHA256SUMS from the same base, installs it atomically, asks for the
-# four settings, writes %APPDATA%\irelay\config (CRLF, ASCII, no BOM) and runs
-# `irelay --check`. Never edits PATH, profile files or the registry; when the
-# target directory is not on PATH it prints the full invocation.
+# four settings, delegates config writing to the installed `irelay config init`
+# and runs `irelay --check`. Never edits PATH, profile files or the registry;
+# when the target directory is not on PATH it prints the full invocation.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 [options]
 #
@@ -149,18 +149,6 @@ function Get-Payload([string]$file, [string]$dest) {
     return $false
 }
 
-function Write-Config([string]$path) {
-    $dir = Split-Path -Parent $path
-    New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    $nl = "`r`n"
-    $text = "DOCKER_MIRROR_REP=$Rep$nl" +
-            "DOCKER_TRANSPORT_SERVER_HOST=$MirrorHost$nl" +
-            "DOCKER_MIRROR_TAG_INCLUDE_HOST=$SwitchHost$nl" +
-            "DOCKER_MIRROR_TAG_INCLUDE_DIGEST=$SwitchDigest$nl"
-    $enc = New-Object System.Text.UTF8Encoding($false)
-    [System.IO.File]::WriteAllText($path, $text, $enc)
-}
-
 $interactive = -not [Console]::IsInputRedirected
 $cfgPath = Resolve-Config
 
@@ -249,7 +237,16 @@ try {
     Write-Host "已安装 $($target.Bin)"
 
     if ($writeConfig) {
-        Write-Config $cfgPath
+        # Config writing is delegated to the just-installed tool so the
+        # canonical format, owner-only ACL and validate-before-write live in
+        # one place; the installer keeps only its prompts above.
+        $initArgs = @('config', 'init', '--yes', '--rep', $Rep)
+        if (-not [string]::IsNullOrEmpty($MirrorHost)) { $initArgs += @('--host', $MirrorHost) }
+        if (-not [string]::IsNullOrEmpty($SwitchHost)) { $initArgs += @('--switch-host', $SwitchHost) }
+        if (-not [string]::IsNullOrEmpty($SwitchDigest)) { $initArgs += @('--switch-digest', $SwitchDigest) }
+        if ($Reconfigure) { $initArgs += '--force' }
+        & $target.Bin @initArgs
+        if ($LASTEXITCODE -ne 0) { exit 1 }
         Write-Host "已写入配置 $cfgPath"
     }
 

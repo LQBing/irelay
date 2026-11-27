@@ -3,7 +3,8 @@
 #
 # Downloads irelay.sh from GitHub raw (or OSS when --prefer-oss), verifies it
 # against SHA256SUMS from the same base, installs it atomically as "irelay",
-# asks for the four settings, writes the config file and runs `irelay --check`.
+# asks for the four settings, delegates config writing to the installed
+# `irelay config init` and runs `irelay --check`.
 # Never edits PATH, profile files or any registry. See docs/irelay-design.md §13.
 set -u
 LC_ALL=C
@@ -320,16 +321,12 @@ mv -f "$TMP_BIN" "$BIN" || { rm -f "$TMP_BIN"; die "无法替换 $BIN"; }
 printf '已安装 %s\n' "$BIN"
 
 if [ "$WRITE_CONFIG" -eq 1 ]; then
-    CFG_DIR=$(dirname "$CFG")
-    mkdir -p "$CFG_DIR" || die "无法创建配置目录: $CFG_DIR"
-    ( umask 077; : > "$CFG" )
-    {
-        printf 'DOCKER_MIRROR_REP=%s\n' "$REP"
-        printf 'DOCKER_TRANSPORT_SERVER_HOST=%s\n' "$HOST_VALUE"
-        printf 'DOCKER_MIRROR_TAG_INCLUDE_HOST=%s\n' "$SWITCH_HOST"
-        printf 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST=%s\n' "$SWITCH_DIGEST"
-    } > "$CFG"
-    chmod 600 "$CFG" 2>/dev/null || true
+    # Config writing is delegated to the just-installed tool: it owns the
+    # canonical format, 0600 atomic write and validate-before-write (--check on
+    # a candidate). The installer only keeps its /dev/tty prompts above.
+    set -- config init --yes --rep "$REP" --host "$HOST_VALUE" --switch-host "$SWITCH_HOST" --switch-digest "$SWITCH_DIGEST"
+    if [ "$RECONFIGURE" -eq 1 ]; then set -- "$@" --force; fi
+    "$BIN" "$@" || exit 1
     printf '已写入配置 %s\n' "$CFG"
 fi
 
