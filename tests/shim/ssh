@@ -1,0 +1,47 @@
+#!/bin/sh
+# tests/shim/ssh - fake ssh for offline irelay tests.
+#
+# Never connects anywhere, never runs a real ssh. Records exactly one
+# dequoted TAB-separated line per invocation and prints sentinels so a
+# missing stdout/stderr redirection in the caller is visible.
+#
+# Log line contract (three fields for the canonical restock call):
+#   ssh<TAB><host><TAB>sh -l -c 'irelay push <REF>'
+# The inner single quotes are literal characters: the shim records each
+# argv element verbatim, it does not re-quote anything.
+#
+# Environment:
+#   DOCKER_LOG         append the call log here; empty or unset = no log
+#   SHIM_FAIL          when equal to the literal string "ssh", fail the call
+#   SHIM_EXIT          exit code used together with SHIM_FAIL (default 1)
+#   SHIM_SSH_EXIT      exit code for this call, independent of SHIM_FAIL
+#   SHIM_SSH_EMIT_TAG  "1" also prints MIRROR_TAG=FAKE (simulated remote push)
+#
+# Exit code precedence: SHIM_FAIL=ssh wins over SHIM_SSH_EXIT.
+# SHIM_SSH_EXIT_ONCE is intentionally not implemented (not needed by the plan).
+set -u
+
+log=${DOCKER_LOG:-}
+if [ -n "$log" ]; then
+    printf 'ssh' >>"$log" || exit 1
+    for arg in "$@"; do
+        printf '\t%s' "$arg" >>"$log" || exit 1
+    done
+    printf '\n' >>"$log" || exit 1
+fi
+
+printf 'SHIM-STDOUT %s\n' "$*"
+if [ "${SHIM_SSH_EMIT_TAG:-}" = "1" ]; then
+    printf 'MIRROR_TAG=FAKE\n'
+fi
+printf 'SHIM-STDERR %s\n' "$*" >&2
+
+rc=0
+if [ -n "${SHIM_SSH_EXIT:-}" ]; then
+    rc=$SHIM_SSH_EXIT
+fi
+if [ "${SHIM_FAIL:-}" = "ssh" ]; then
+    rc=${SHIM_EXIT:-1}
+fi
+
+exit "$rc"

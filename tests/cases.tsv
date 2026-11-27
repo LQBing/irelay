@@ -1,0 +1,3 @@
+id	impl	argv	env	expect_exit	expect_stdout	expect_stderr	expect_log
+cli-usage	both	push	DOCKER_MIRROR_REP=registry.example.com/ns/img	1	-	irelay: usage: irelay push <REF> | irelay pull <REF>\n	-
+parse-reject-uppercase	both	push Foo/bar:1	DOCKER_MIRROR_REP=registry.example.com/ns/img	1	-	irelay: invalid reference: Foo/bar:1\n	-
