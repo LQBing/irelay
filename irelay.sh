@@ -32,7 +32,7 @@ export LC_ALL
 # ---- frozen messages ------------------------------------------------------
 
 usage_error() {
-    printf 'irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>\n' >&2
+    printf 'irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|showall|path|get|init|set|unset>\n' >&2
     exit 1
 }
 
@@ -144,46 +144,55 @@ resolve_config_path() {
     fi
 }
 
-load_config() {
+# parse_config_file PATH -- reset cfg_rep / cfg_host / cfg_hsh / cfg_hdg and
+# parse PATH into them. A missing PATH leaves all four empty (defaults).
+# Readability is checked here: an existing path that is a directory or is not
+# readable is a controlled failure. Used by load_config (resolved path) and by
+# `config init --force` (the file whose values become prompt defaults).
+parse_config_file() {
+    pcf_path=$1
+
     cfg_rep=''
     cfg_host=''
     cfg_hsh=''
     cfg_hdg=''
 
-    resolve_config_path
-    lc_path=$rc_resolved
-
-    [ -e "$lc_path" ] || return 0
-    if [ -d "$lc_path" ] || [ ! -r "$lc_path" ]; then
-        cannot_read_config "$lc_path"
+    [ -e "$pcf_path" ] || return 0
+    if [ -d "$pcf_path" ] || [ ! -r "$pcf_path" ]; then
+        cannot_read_config "$pcf_path"
     fi
 
-    lc_cr=$(printf '\r')
-    while IFS= read -r lc_line || [ -n "$lc_line" ]; do
-        case "$lc_line" in
-            *"$lc_cr") lc_line=${lc_line%"$lc_cr"} ;;
+    pcf_cr=$(printf '\r')
+    while IFS= read -r pcf_line || [ -n "$pcf_line" ]; do
+        case "$pcf_line" in
+            *"$pcf_cr") pcf_line=${pcf_line%"$pcf_cr"} ;;
         esac
-        lc_line=$(trim_spaces "$lc_line")
-        [ -n "$lc_line" ] || continue
-        case "$lc_line" in
+        pcf_line=$(trim_spaces "$pcf_line")
+        [ -n "$pcf_line" ] || continue
+        case "$pcf_line" in
             '#'*) continue ;;
         esac
-        case "$lc_line" in
+        case "$pcf_line" in
             *=*) : ;;
             *) continue ;;
         esac
-        lc_key=$(trim_spaces "${lc_line%%=*}")
-        lc_val=$(trim_spaces "${lc_line#*=}")
-        lc_key_lc=$(printf '%s' "$lc_key" | tr 'A-Z' 'a-z')
-        case "$lc_key_lc" in
-            docker_mirror_rep)                cfg_rep=$lc_val ;;
-            docker_transport_server_host)     cfg_host=$lc_val ;;
-            docker_mirror_tag_include_host)   cfg_hsh=$lc_val ;;
-            docker_mirror_tag_include_digest) cfg_hdg=$lc_val ;;
+        pcf_key=$(trim_spaces "${pcf_line%%=*}")
+        pcf_val=$(trim_spaces "${pcf_line#*=}")
+        pcf_key_lc=$(printf '%s' "$pcf_key" | tr 'A-Z' 'a-z')
+        case "$pcf_key_lc" in
+            docker_mirror_rep)                cfg_rep=$pcf_val ;;
+            docker_transport_server_host)     cfg_host=$pcf_val ;;
+            docker_mirror_tag_include_host)   cfg_hsh=$pcf_val ;;
+            docker_mirror_tag_include_digest) cfg_hdg=$pcf_val ;;
             *) : ;;
         esac
-    done < "$lc_path"
+    done < "$pcf_path"
     return 0
+}
+
+load_config() {
+    resolve_config_path
+    parse_config_file "$rc_resolved"
 }
 
 # ---- config subcommand ----------------------------------------------------
@@ -249,6 +258,43 @@ config_cmd_path() {
     printf '%s\n' "$rc_resolved"
 }
 
+# showall_block NAME ENVVALUE CFGVALUE DEFAULT_DISPLAY EMPTY_EFFECTIVE --
+# prints one `config showall` block: the setting name, the four 9-wide labels,
+# and the effective value with its source. An absent/empty env or config value
+# prints `(unset)`; an empty effective value prints EMPTY_EFFECTIVE.
+showall_block() {
+    sab_name=$1
+    sab_env=$2
+    sab_cfg=$3
+    sab_def=$4
+    sab_empty_eff=$5
+
+    if [ -n "$sab_env" ]; then sab_env_d=$sab_env; else sab_env_d='(unset)'; fi
+    if [ -n "$sab_cfg" ]; then sab_cfg_d=$sab_cfg; else sab_cfg_d='(unset)'; fi
+    effective_value "$sab_name" "$sab_cfg"
+    if [ -n "$EV_VALUE" ]; then sab_eff=$EV_VALUE; else sab_eff=$sab_empty_eff; fi
+    printf '%s\n' "$sab_name"
+    printf '  %-9s = %s\n' env "$sab_env_d"
+    printf '  %-9s = %s\n' config "$sab_cfg_d"
+    printf '  %-9s = %s\n' default "$sab_def"
+    printf '  %-9s = %s (%s)\n' effective "$sab_eff" "$EV_SOURCE"
+}
+
+config_cmd_showall() {
+    load_config
+    resolve_config_path
+    sa_path=$rc_resolved
+    if [ -e "$sa_path" ]; then sa_state=present; else sa_state=missing; fi
+    printf 'CONFIG_FILE=%s (%s)\n\n' "$sa_path" "$sa_state"
+    showall_block DOCKER_MIRROR_REP "${DOCKER_MIRROR_REP:-}" "$cfg_rep" '(unset)' '(unset)'
+    printf '\n'
+    showall_block DOCKER_TRANSPORT_SERVER_HOST "${DOCKER_TRANSPORT_SERVER_HOST:-}" "$cfg_host" '(empty)' '(empty)'
+    printf '\n'
+    showall_block DOCKER_MIRROR_TAG_INCLUDE_HOST "${DOCKER_MIRROR_TAG_INCLUDE_HOST:-}" "$cfg_hsh" 0 0
+    printf '\n'
+    showall_block DOCKER_MIRROR_TAG_INCLUDE_DIGEST "${DOCKER_MIRROR_TAG_INCLUDE_DIGEST:-}" "$cfg_hdg" 0 0
+}
+
 config_cmd_get() {
     cg_key=$1
     config_key_known "$cg_key" || unknown_config_key "$cg_key"
@@ -262,6 +308,26 @@ config_cmd_get() {
     esac
     [ -n "$EV_VALUE" ] && printf '%s\n' "$EV_VALUE"
     return 0
+}
+
+# init_prompt_switch NAME DEFAULT -- one interactive switch prompt. Enter (or
+# EOF) keeps DEFAULT; an exact 0/1 replaces it; anything else prints the
+# `must be 0 or 1` line and re-prompts. Result is left in CII_SWITCH_VALUE.
+init_prompt_switch() {
+    ips_name=$1
+    ips_def=$2
+    while :; do
+        printf '%s [%s]: ' "$ips_name" "$ips_def" >&2
+        IFS= read -r ips_in || ips_in=''
+        if [ -z "$ips_in" ]; then
+            CII_SWITCH_VALUE=$ips_def
+            return 0
+        fi
+        case "$ips_in" in
+            0|1) CII_SWITCH_VALUE=$ips_in; return 0 ;;
+            *) printf 'must be 0 or 1\n' >&2 ;;
+        esac
+    done
 }
 
 config_cmd_init() {
@@ -300,41 +366,76 @@ config_cmd_init() {
         config_already_exists "$cii_path"
     fi
 
-    if [ "$cii_rep_set" -eq 0 ] && [ -n "${DOCKER_MIRROR_REP:-}" ]; then
-        cii_rep=$DOCKER_MIRROR_REP
+    # Defaults, highest first: non-empty environment value, then the existing
+    # file's value (only reachable with --force), then the built-in. Interactive
+    # mode shows this default in brackets and keeps it on Enter; only an own
+    # flag suppresses that key's prompt.
+    cii_def_rep=${DOCKER_MIRROR_REP:-}
+    cii_def_host=${DOCKER_TRANSPORT_SERVER_HOST:-}
+    cii_def_hsh=${DOCKER_MIRROR_TAG_INCLUDE_HOST:-}
+    cii_def_hdg=${DOCKER_MIRROR_TAG_INCLUDE_DIGEST:-}
+    if [ -e "$cii_path" ]; then
+        parse_config_file "$cii_path"
+        [ -n "$cii_def_rep" ] || cii_def_rep=$cfg_rep
+        [ -n "$cii_def_host" ] || cii_def_host=$cfg_host
+        [ -n "$cii_def_hsh" ] || cii_def_hsh=$cfg_hsh
+        [ -n "$cii_def_hdg" ] || cii_def_hdg=$cfg_hdg
     fi
-    if [ -z "$cii_rep" ]; then
-        if [ "$cii_yes" -eq 0 ] && [ -t 0 ]; then
-            while :; do
-                printf 'DOCKER_MIRROR_REP (required): ' >&2
-                IFS= read -r cii_rep || cii_rep=''
-                [ -n "$cii_rep" ] && break
-                printf 'DOCKER_MIRROR_REP must not be empty, please retry.\n' >&2
-            done
-        else
-            rep_required
-        fi
+    [ -n "$cii_def_hsh" ] || cii_def_hsh=0
+    [ -n "$cii_def_hdg" ] || cii_def_hdg=0
+
+    cii_inter=0
+    if [ "$cii_yes" -eq 0 ] && [ -t 0 ]; then cii_inter=1; fi
+
+    if [ "$cii_rep_set" -eq 1 ]; then
+        cii_rep_val=$cii_rep
+    elif [ "$cii_inter" -eq 1 ]; then
+        while :; do
+            if [ -n "$cii_def_rep" ]; then cii_show=$cii_def_rep; else cii_show=unset; fi
+            printf 'DOCKER_MIRROR_REP [%s]: ' "$cii_show" >&2
+            IFS= read -r cii_in || cii_in=''
+            if [ -n "$cii_in" ]; then cii_rep_val=$cii_in; else cii_rep_val=$cii_def_rep; fi
+            [ -n "$cii_rep_val" ] && break
+            printf 'DOCKER_MIRROR_REP must not be empty, please retry.\n' >&2
+        done
+    else
+        cii_rep_val=$cii_def_rep
+        [ -n "$cii_rep_val" ] || rep_required
     fi
 
-    if [ "$cii_host_set" -eq 0 ] && [ "$cii_yes" -eq 0 ] && [ -t 0 ]; then
-        printf 'DOCKER_TRANSPORT_SERVER_HOST (optional, enter to skip): ' >&2
-        IFS= read -r cii_host || cii_host=''
+    if [ "$cii_host_set" -eq 1 ]; then
+        cii_host_val=$cii_host
+    elif [ "$cii_inter" -eq 1 ]; then
+        if [ -n "$cii_def_host" ]; then cii_show=$cii_def_host; else cii_show=empty; fi
+        printf 'DOCKER_TRANSPORT_SERVER_HOST [%s]: ' "$cii_show" >&2
+        IFS= read -r cii_in || cii_in=''
+        if [ -n "$cii_in" ]; then cii_host_val=$cii_in; else cii_host_val=$cii_def_host; fi
+    else
+        cii_host_val=$cii_def_host
     fi
-    if [ "$cii_hsh_set" -eq 0 ]; then
-        if [ "$cii_yes" -eq 0 ] && [ -t 0 ]; then
-            printf 'Include registry in mirror tag? (0=no default, 1=yes): ' >&2
-            IFS= read -r cii_hsh || cii_hsh=''
-        fi
-        [ -n "$cii_hsh" ] || cii_hsh=0
+
+    if [ "$cii_hsh_set" -eq 1 ]; then
+        cii_hsh_val=$cii_hsh
+    elif [ "$cii_inter" -eq 1 ]; then
+        init_prompt_switch DOCKER_MIRROR_TAG_INCLUDE_HOST "$cii_def_hsh"
+        cii_hsh_val=$CII_SWITCH_VALUE
+    else
+        cii_hsh_val=$cii_def_hsh
     fi
-    if [ "$cii_hdg_set" -eq 0 ]; then
-        if [ "$cii_yes" -eq 0 ] && [ -t 0 ]; then
-            printf 'Include input digest in mirror tag? (0=no default, 1=yes): ' >&2
-            IFS= read -r cii_hdg || cii_hdg=''
-        fi
-        [ -n "$cii_hdg" ] || cii_hdg=0
+
+    if [ "$cii_hdg_set" -eq 1 ]; then
+        cii_hdg_val=$cii_hdg
+    elif [ "$cii_inter" -eq 1 ]; then
+        init_prompt_switch DOCKER_MIRROR_TAG_INCLUDE_DIGEST "$cii_def_hdg"
+        cii_hdg_val=$CII_SWITCH_VALUE
+    else
+        cii_hdg_val=$cii_def_hdg
     fi
-    [ -n "$cii_host" ] || cii_host=''
+
+    cii_rep=$cii_rep_val
+    cii_host=$cii_host_val
+    cii_hsh=$cii_hsh_val
+    cii_hdg=$cii_hdg_val
 
     cii_dir=$(dirname "$cii_path")
     mkdir -p "$cii_dir" || cannot_write_config "$cii_path"
@@ -456,6 +557,9 @@ config_dispatch() {
         show)
             [ "$#" -eq 0 ] || usage_error
             config_cmd_show ;;
+        showall)
+            [ "$#" -eq 0 ] || usage_error
+            config_cmd_showall ;;
         path)
             [ "$#" -eq 0 ] || usage_error
             config_cmd_path ;;

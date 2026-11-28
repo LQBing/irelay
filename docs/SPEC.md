@@ -17,11 +17,15 @@
   - 来源：非空环境变量为 `env`，配置文件提供非空值为 `config`，否则为 `default`。无配置文件时 REP 为 `(unset)`、HOST 为 `(empty)`、开关为 `0`。
 - `irelay config path`：输出解析后的配置文件路径（无论文件是否存在），恰好一行。
 - `irelay config get <KEY>`：输出生效值（非空环境变量 > 配置文件）后跟换行；未设置或为空时输出 0 字节；未知键报 `irelay: unknown config key: <key>`，退出 1。
-- `irelay config init [--force] [--yes] [--rep=<v>] [--host=<v>] [--switch-host=<0|1>] [--switch-digest=<0|1>]`：创建配置文件；仅在 stdin 是 TTY 时交互询问（不读取 `/dev/tty`）。非交互时必须提供 REP（`--rep` 或非空 `DOCKER_MIRROR_REP`），否则报既有 `irelay: DOCKER_MIRROR_REP is required`。HOST/开关缺省为空/`0`。文件已存在且无 `--force` 时报 `irelay: config already exists: <path>`，退出 1。
+- `irelay config showall`：只读显示路径与四个键的逐键来源，先解析配置文件（不可读时仍以 `irelay: cannot read config: <path>` 失败、stdout 为空），再打印：
+  - 首行 `CONFIG_FILE=<path> (present|missing)`，其后一个空行。
+  - 四个键各一块，块间一个空行，末块后无多余空行；每块先打印键名，再用 9 宽标签 `  <label> = <value>` 打印 `env`/`config`/`default`/`effective`。
+  - `env`/`config` 缺失或为空显示 `(unset)`；`default` 依次为 `(unset)`、`(empty)`、`0`、`0`；`effective` 尾随来源 `(<env|config|default>)`，空生效值对 REP/HOST 显示 `(unset)`/`(empty)`、对开关显示 `0`。
+- `irelay config init [--force] [--yes] [--rep=<v>] [--host=<v>] [--switch-host=<0|1>] [--switch-digest=<0|1>]`：创建配置文件。某个键**只有**在传入其自身 flag（`--rep`/`--host`/`--switch-host`/`--switch-digest`，`--x=v` 或 `--x v` 均可）时才跳过询问；否则交互模式（无 `--yes`/`-y` 且 stdin 是 TTY，不读取 `/dev/tty`）**总是逐项询问**，方括号内为默认值（非空环境变量 → 现有配置文件值（仅 `--force` 时可达）→ 内建值：REP/HOST 为空、开关为 `0`），直接回车保留默认、其它输入替换；REP 结果必须非空，否则打印错误行后重问；开关在交互模式下只接受空/`0`/`1`，否则打印 `must be 0 or 1` 后重问。非交互（无 TTY 或 `--yes`）按 flag → 非空环境变量 → 现有配置（`--force`）→ 内建值取值，REP 为空时报既有 `irelay: DOCKER_MIRROR_REP is required`。提示格式统一为「配置名 [默认值]」（英文）。文件已存在且无 `--force` 时报 `irelay: config already exists: <path>`，退出 1。
 - `irelay config set <KEY=VALUE>`：恰好一个参数；写成 `set KEY VALUE`（两个参数）或 `KEY=VALUE extra`（多余参数）均为用法错误，退出 1 且不改动文件；不含 `=` 也为用法错误；`KEY=` 删除该键且跳过校验；未知键报 `irelay: unknown config key: <key>`；其余取值先校验后写入，因校验要求合法 REP，全新机器需先运行 `config init`（`set KEY=` 与 `unset` 不需要）。
 - `irelay config unset <KEY>`：删除该键（不校验）；文件或键不存在均为成功 no-op；未知键同 `set` 报未知键消息。
 - 冻结用法行（含 config 家族）：
-  `irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>`
+  `irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|showall|path|get|init|set|unset>`
 
 ## 环境变量
 
@@ -73,7 +77,7 @@
 - pull：先 pull MIRROR；失败且有 HOST → `ssh HOST "sh -l -c 'irelay push <REF>'"`（忽略 ssh 退出码）→ **重试一次**；成功则 tag 回 `<name:tag>`（digest 引用回填为对应 tag）。补货与重试各恰好一次，不得循环。
 - 远端使用其自身登录环境的变量；中转机的 `DOCKER_MIRROR_REP`、`DOCKER_MIRROR_TAG_INCLUDE_HOST`、`DOCKER_MIRROR_TAG_INCLUDE_DIGEST` 必须与本机一致；relay 命令禁止 `export`。两端不一致时表现为"未命中 → 补货 → 仍未命中 → 退出 1"，不得静默成功。
 - 受控失败统一退出 1；用法错误（缺失/未知子命令、参数个数不为 1、`DOCKER_MIRROR_TAG_INCLUDE_HOST` 或 `DOCKER_MIRROR_TAG_INCLUDE_DIGEST` 取值非法）退出 1，且不调用 `docker`。
-- `config` 家族只读写配置文件，不调用 `docker`、不解析 `REF`。`config`/`config path`/`config get` 为只读；`config init/set/unset` 为写操作。写失败统一退出 1，正式文件保持不变；`config unset` 与 `set KEY=` 的“文件/键不存在”是成功 no-op。
+- `config` 家族只读写配置文件，不调用 `docker`、不解析 `REF`。`config`/`config showall`/`config path`/`config get` 为只读；`config init/set/unset` 为写操作。写失败统一退出 1，正式文件保持不变；`config unset` 与 `set KEY=` 的“文件/键不存在”是成功 no-op。
 - stdout 仅在成功时输出两行：`IMAGE=<输入引用的规范化形式>`（`<domain>/<path>:<tag>`；输入自带 digest 时追加 `@sha256:<hex>`；缺省 tag 为 `latest`）与 `MIRROR=<完整镜像引用 REP:tag>`（tag 可能因截短而短于完整转义结果）；其余进度与错误一律走 stderr。
 
 ## 平台

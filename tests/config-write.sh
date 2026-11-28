@@ -25,7 +25,7 @@ CFG="$WORK/config"
 export IRELAY_CONFIG="$CFG"
 unset DOCKER_MIRROR_REP DOCKER_TRANSPORT_SERVER_HOST DOCKER_MIRROR_TAG_INCLUDE_HOST DOCKER_MIRROR_TAG_INCLUDE_DIGEST
 
-USAGE='irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>'
+USAGE='irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|showall|path|get|init|set|unset>'
 PASS=0
 FAIL=0
 
@@ -118,8 +118,8 @@ assert_eq "second init leaves the file untouched" "$after" "$before"
 run_capture config init --yes --force --rep=registry.example.com/alt/img
 assert_eq "init --force exit 0" "$RC" "0"
 assert_eq "init --force replaces REP" "$(grep '^DOCKER_MIRROR_REP=' "$CFG")" "DOCKER_MIRROR_REP=registry.example.com/alt/img"
-assert_eq "init --force defaults HOST" "$(grep '^DOCKER_TRANSPORT_SERVER_HOST=' "$CFG")" "DOCKER_TRANSPORT_SERVER_HOST="
-assert_eq "init --force defaults switches" "$(grep '^DOCKER_MIRROR_TAG_INCLUDE_HOST=' "$CFG")" "DOCKER_MIRROR_TAG_INCLUDE_HOST=0"
+assert_eq "init --force inherits HOST from the existing config" "$(grep '^DOCKER_TRANSPORT_SERVER_HOST=' "$CFG")" "DOCKER_TRANSPORT_SERVER_HOST=root@relay.example"
+assert_eq "init --force inherits switches from the existing config" "$(grep '^DOCKER_MIRROR_TAG_INCLUDE_HOST=' "$CFG")" "DOCKER_MIRROR_TAG_INCLUDE_HOST=1"
 
 # ---- 4. an invalid REP fails without creating or modifying the file
 FRESH="$WORK/fresh/config"
@@ -254,6 +254,46 @@ assert_eq "uppercase get returns 1" "$OUT_TEXT" "1"
 run_capture config unset docker_mirror_tag_include_host
 assert_eq "lowercase unset exit 0" "$RC" "0"
 assert_eq "lowercase unset removes canonical line" "$(grep -c '^DOCKER_MIRROR_TAG_INCLUDE_HOST=' "$CFG")" "0"
+
+# ---- 17. non-interactive: --yes plus a non-empty env REP is written verbatim
+ENVCFG="$WORK/envrep/config"
+ENVOUT="$WORK/envrep.out"
+ENVERR="$WORK/envrep.err"
+( unset DOCKER_TRANSPORT_SERVER_HOST DOCKER_MIRROR_TAG_INCLUDE_HOST DOCKER_MIRROR_TAG_INCLUDE_DIGEST
+  DOCKER_MIRROR_REP=env.example.com/ns/img IRELAY_CONFIG="$ENVCFG" dash "$ROOT/irelay.sh" config init --yes --force ) > "$ENVOUT" 2> "$ENVERR"
+RC=$?
+assert_eq "non-interactive env REP exit 0" "$RC" "0"
+assert_eq "non-interactive env REP is written" "$(grep '^DOCKER_MIRROR_REP=' "$ENVCFG")" "DOCKER_MIRROR_REP=env.example.com/ns/img"
+if grep -q 'DOCKER_MIRROR_REP \[' "$ENVERR"; then
+    bad "non-interactive env prints no prompt"
+else
+    ok "non-interactive env prints no prompt"
+fi
+
+# ---- 18. interactive init always prompts, even when the env REP is set; the
+#     answer is consumed (regression for a non-empty env suppressing the prompt).
+#     `script` provides the pty; skip clearly when util-linux script is absent.
+if command -v script >/dev/null 2>&1; then
+    PTYCFG="$WORK/pty/config"
+    PTY_ANS="$WORK/pty-answers"
+    PTY_TR="$WORK/pty-transcript"
+    printf 'new.example.com/ns/img\n\n\n\n' > "$PTY_ANS"
+    ( unset DOCKER_TRANSPORT_SERVER_HOST DOCKER_MIRROR_TAG_INCLUDE_HOST DOCKER_MIRROR_TAG_INCLUDE_DIGEST
+      DOCKER_MIRROR_REP=env.example.com/ns/img IRELAY_CONFIG="$PTYCFG" \
+        script -qec "dash '$ROOT/irelay.sh' config init --force" /dev/null < "$PTY_ANS" ) > "$PTY_TR" 2>&1
+    RC=$?
+    assert_eq "pty init exit 0" "$RC" "0"
+    for p in 'DOCKER_MIRROR_REP [' 'DOCKER_TRANSPORT_SERVER_HOST [' 'DOCKER_MIRROR_TAG_INCLUDE_HOST [' 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST ['; do
+        if grep -Fq "$p" "$PTY_TR"; then
+            ok "pty prompts $p"
+        else
+            bad "pty prompts $p" "prompt not found in transcript"
+        fi
+    done
+    assert_eq "pty answer replaces the env default" "$(grep '^DOCKER_MIRROR_REP=' "$PTYCFG")" "DOCKER_MIRROR_REP=new.example.com/ns/img"
+else
+    printf 'SKIP pty prompts (util-linux script not available)\n'
+fi
 
 printf '%s assertions: %s passed / %s failed\n' "$((PASS + FAIL))" "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

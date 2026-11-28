@@ -49,15 +49,28 @@ curl -fsSL https://raw.githubusercontent.com/LQBing/irelay/v0.1.0/install.sh | s
 
 ```sh
 irelay config                                  # 四行生效值+来源（env/config/default），不打印路径
+irelay config showall                          # 路径(present/missing) + 每键 env/config/default/effective
 irelay config path                             # 配置文件路径（无论是否存在）
 irelay config get DOCKER_MIRROR_REP            # 只打印生效值；未设置为 0 字节
 irelay config init --rep=registry.example.com/ns/img \
   --host=root@relay.example --switch-host=0 --switch-digest=0
+irelay config init                             # 交互：逐项询问（回车保留方括号默认值）
 irelay config init --force --rep=registry.example.com/alt/img   # 覆盖已有配置
 irelay config set DOCKER_MIRROR_TAG_INCLUDE_HOST=1
 irelay config set DOCKER_TRANSPORT_SERVER_HOST=                  # 删除该键
 irelay config unset DOCKER_MIRROR_TAG_INCLUDE_DIGEST
 ```
+
+交互模式（stdin 是 TTY 且未传 `--yes`/`-y`）下，`irelay config init` **总是**逐项询问，方括号内为默认值（依次取非空环境变量、`--force` 时的现有配置值、内建值），直接回车保留默认，其它输入替换：
+
+```
+DOCKER_MIRROR_REP [registry.example.com/ns/img]:
+DOCKER_TRANSPORT_SERVER_HOST [empty]:
+DOCKER_MIRROR_TAG_INCLUDE_HOST [0]:
+DOCKER_MIRROR_TAG_INCLUDE_DIGEST [0]:
+```
+
+只有该键自己的 flag（`--rep`/`--host`/`--switch-host`/`--switch-digest`）会跳过对应询问，因此环境里已设置 `DOCKER_MIRROR_REP` 也不会静默跳过——它只是作为默认值显示。非交互（`--yes` 或无 TTY）按 flag → 非空环境变量 → 现有配置（`--force`）→ 内建值取值，REP 仍为必填。两个开关在交互模式下只接受空/`0`/`1`。
 
 `config init/set` 会先在同目录写候选文件，并用 `IRELAY_CONFIG=<候选>` 跑一次 `irelay --check`；只有校验通过才原子替换正式文件（Unix 600/LF，Windows 仅当前用户 ACL/CRLF/无 BOM）。校验失败时正式文件保持不变。`config unset` 和 `set KEY=` 不做校验。
 

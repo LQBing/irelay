@@ -14,7 +14,7 @@ $Bat = Join-Path $Root 'irelay.bat'
 $Work = Join-Path ([System.IO.Path]::GetTempPath()) ('irelay-cfg-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 
-$Usage = 'irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>'
+$Usage = 'irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|showall|path|get|init|set|unset>'
 $SavedAppData = $env:APPDATA
 $SavedConfig = $env:IRELAY_CONFIG
 $SavedDocker = @{}
@@ -105,7 +105,7 @@ try {
     AssertEq 'init --force exit 0' $r.Exit 0
     $forced = ReadText $Cfg
     AssertTrue 'init --force replaces REP' $forced.Contains('DOCKER_MIRROR_REP=registry.example.com/alt/img' + $NL) $forced
-    AssertTrue 'init --force defaults HOST' $forced.Contains('DOCKER_TRANSPORT_SERVER_HOST=' + $NL) $forced
+    AssertTrue 'init --force inherits HOST from the existing config' $forced.Contains('DOCKER_TRANSPORT_SERVER_HOST=root@relay.example' + $NL) $forced
 
     # ---- 4. invalid REP fails without creating or modifying the file
     $Fresh = Join-Path $Work 'fresh\config'
@@ -235,6 +235,20 @@ try {
     $r = RunCapture @('config', 'unset', 'docker_mirror_tag_include_host')
     AssertEq 'lowercase unset exit 0' $r.Exit 0
     AssertEq 'lowercase unset removes canonical line' ([regex]::Matches((ReadText $Cfg), '(?m)^DOCKER_MIRROR_TAG_INCLUDE_HOST=')).Count 0
+    # ---- 17. non-interactive: -Yes plus a non-empty env REP is written verbatim.
+    #     Read-Host prompting cannot be automated reliably here, so the prompt
+    #     itself is covered by the sh pty test in tests/config-write.sh against
+    #     the identical prompt format.
+    $EnvCfg = Join-Path $Work 'envrep\config'
+    $env:IRELAY_CONFIG = $EnvCfg
+    [Environment]::SetEnvironmentVariable('DOCKER_MIRROR_REP', 'env.example.com/ns/img')
+    $r = RunCapture @('config', 'init', '--yes', '--force')
+    AssertEq 'env REP init exit 0' $r.Exit 0
+    $envText = ReadText $EnvCfg
+    AssertTrue 'env REP is written without prompting' $envText.Contains('DOCKER_MIRROR_REP=env.example.com/ns/img' + $NL) $envText
+    AssertTrue 'env REP init prints no prompt' (-not $r.Out.Contains('DOCKER_MIRROR_REP [')) $r.Out
+    [Environment]::SetEnvironmentVariable('DOCKER_MIRROR_REP', $null)
+    $env:IRELAY_CONFIG = $null
 } finally {
     $env:APPDATA = $SavedAppData
     $env:IRELAY_CONFIG = $SavedConfig

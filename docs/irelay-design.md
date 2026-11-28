@@ -47,9 +47,10 @@
 | 命令 | 行为 |
 | --- | --- |
 | `irelay config` | 四行生效值+来源，不打印路径 |
+| `irelay config showall` | 只读：路径（present/missing）+ 四键的 env/config/default/effective，块间空行 |
 | `irelay config path` | 一行解析后的路径（无论文件是否存在） |
 | `irelay config get <KEY>` | 一行生效值；空/未设置为 0 字节 |
-| `irelay config init [--force] [--yes] [--rep=..] [--host=..] [--switch-host=..] [--switch-digest=..]` | 创建配置；非 TTY 必须有 REP；已存在且无 `--force` 报错 |
+| `irelay config init [--force] [--yes] [--rep=..] [--host=..] [--switch-host=..] [--switch-digest=..]` | 创建配置；仅自有 flag 抑制对应询问；交互总提示（方括号默认值）；非交互 flag→env→现有配置(`--force`)→内建，且必须有 REP |
 | `irelay config set <KEY=VALUE>` | 一次一个键；无 `=` 为用法错误；`KEY=` 删除；先校验后写 |
 | `irelay config unset <KEY>` | 删除（不校验）；文件/键缺失为成功 no-op |
 
@@ -58,14 +59,18 @@
   - `DOCKER_TRANSPORT_SERVER_HOST=<value|(empty)> (<source>)`
   - `DOCKER_MIRROR_TAG_INCLUDE_HOST=<0|1> (<source>)`
   - `DOCKER_MIRROR_TAG_INCLUDE_DIGEST=<0|1> (<source>)`
-- 交互仅在 stdin 是 TTY 时进行（`config init` 不使用 `/dev/tty`；安装器仍保留自己的 `/dev/tty` 提示）。退出码：成功 `0`，受控失败 `1`。
+- `config showall` 精确输出（先解析文件，不可读时仍以 `irelay: cannot read config: <path>` 失败、stdout 为空）：
+  - 首行 `CONFIG_FILE=<path> (present|missing)`，其后空行；四键各一块，块间空行，末块无尾随空行。
+  - 每块：键名一行，然后 `  <label> = <value>`，`label` 为 9 宽的 `env`/`config`/`default`/`effective`。
+  - `env`/`config` 缺失或空 → `(unset)`；`default` 依次 `(unset)`/`(empty)`/`0`/`0`；`effective` 尾随 `(<env|config|default>)`，空生效值对 REP/HOST 显示 `(unset)`/`(empty)`、开关显示 `0`。
+- 交互仅在 stdin 是 TTY 且未传 `--yes`/`-y` 时进行（`config init` 不使用 `/dev/tty`；安装器仍保留自己的 `/dev/tty` 提示）。`config init` 在交互模式下**总是**逐项询问，环境变量与现有配置值只作为方括号中的默认值（回车保留），不再是「静默取值」；某个键仅在其自身 flag 被传入时跳过。开关仅接受空/`0`/`1`。退出码：成功 `0`，受控失败 `1`。
 - **校验不重复实现**：`init`/`set` 先在同目录写候选临时文件，再以 `IRELAY_CONFIG=<temp>` 且清空四个 `DOCKER_*` 运行工具自身 `--check`；仅退出 0 时原子替换正式文件。失败时打印子进程冻结 stderr、退出 1，正式文件不变。这样语法与消息只有一份实现。
 - **写语义**：Unix `umask 077` + `chmod 600` + LF；Windows UTF-8 无 BOM + CRLF + `Move-Item -Force`，ACL 仅当前用户。`init` 恰好四行规范内容；`set` 保留注释/未知行，替换第一条有效匹配行、删除后续重复项、缺失则追加；`unset`/`KEY=` 只删除。
 - **重复键最后生效**：sh 与 bat 的运行时解析都采用 last-wins（bat 不再用 first-wins），且非空环境变量仍优先于文件。
 - **Windows 实现**：config 家族由一个独立的 PowerShell 调用实现（脚本嵌在 `irelay.bat` 末尾的 `IR_CFG_PS` 标记之间，运行时读取自身文件执行），不扩展 push/pull 的 META 校验助手，也不捕获其多行 stdout；`IR_SELF` 提供自检所需的自身路径。
 - 新冻结消息：`irelay: config already exists: <path>`、`irelay: unknown config key: <key>`、`irelay: cannot write config: <path>`。
 - 冻结用法行：
-  `irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>`
+  `irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|showall|path|get|init|set|unset>`
 
 ## 4. 引用解析
 
@@ -147,7 +152,7 @@ CANON → tag 使用单射、可逆编码，引导符 `_`：
 - sh 与 bat 的错误文本必须逐字一致。稳定文本如下：
 
 ```
-irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>
+irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|showall|path|get|init|set|unset>
 irelay: DOCKER_MIRROR_REP is required
 irelay: invalid DOCKER_MIRROR_REP: <value>
 irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_HOST: <value>

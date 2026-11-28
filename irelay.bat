@@ -195,7 +195,7 @@ exit /b 1
 exit /b 1
 
 :usage
-1>&2 echo irelay: usage: irelay push ^<REF^> ^| irelay pull ^<REF^> ^| irelay --check ^| irelay config ^<show^|path^|get^|init^|set^|unset^>
+1>&2 echo irelay: usage: irelay push ^<REF^> ^| irelay pull ^<REF^> ^| irelay --check ^| irelay config ^<show^|showall^|path^|get^|init^|set^|unset^>
 exit /b 1
 
 :check_done
@@ -273,7 +273,7 @@ exit /b 0
 rem IR_CFG_PS_BEGIN
 $ErrorActionPreference = 'Stop'
 function FailMsg([string]$m) { [Console]::Error.WriteLine($m); exit 1 }
-function FailUsage { FailMsg 'irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>' }
+function FailUsage { FailMsg 'irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|showall|path|get|init|set|unset>' }
 $Keys = @('DOCKER_MIRROR_REP', 'DOCKER_TRANSPORT_SERVER_HOST', 'DOCKER_MIRROR_TAG_INCLUDE_HOST', 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST')
 function Known([string]$k) { foreach ($x in $Keys) { if ($k -ieq $x) { return $true } }; return $false }
 function ResolveCfg {
@@ -321,6 +321,45 @@ function Show {
     $x = Eff 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST' $c
     $v = $x[0]; if ([string]::IsNullOrEmpty($v)) { $v = '0' }
     [Console]::Out.WriteLine('DOCKER_MIRROR_TAG_INCLUDE_DIGEST=' + $v + ' (' + $x[1] + ')')
+}
+function ShowBlock([string]$name, $cfg, [string]$defdisp, [string]$emptyeff) {
+    $e = [Environment]::GetEnvironmentVariable($name)
+    if ([string]::IsNullOrEmpty($e)) { $e = '(unset)' }
+    $cd = $cfg[$name]
+    if ([string]::IsNullOrEmpty($cd)) { $cd = '(unset)' }
+    $x = Eff $name $cfg
+    $ev = $x[0]
+    if ([string]::IsNullOrEmpty($ev)) { $ev = $emptyeff }
+    $nl = NewLine2
+    $s = $name + $nl
+    $s = $s + ('  ' + 'env'.PadRight(9) + ' = ' + $e + $nl)
+    $s = $s + ('  ' + 'config'.PadRight(9) + ' = ' + $cd + $nl)
+    $s = $s + ('  ' + 'default'.PadRight(9) + ' = ' + $defdisp + $nl)
+    $s = $s + ('  ' + 'effective'.PadRight(9) + ' = ' + $ev + ' (' + $x[1] + ')' + $nl)
+    return $s
+}
+function ShowAll {
+    $p = ResolveCfg
+    $c = ReadCfg $p
+    $state = 'missing'
+    if (Test-Path -LiteralPath $p) { $state = 'present' }
+    $nl = NewLine2
+    $s = 'CONFIG_FILE=' + $p + ' (' + $state + ')' + $nl + $nl
+    $s = $s + (ShowBlock 'DOCKER_MIRROR_REP' $c '(unset)' '(unset)') + $nl
+    $s = $s + (ShowBlock 'DOCKER_TRANSPORT_SERVER_HOST' $c '(empty)' '(empty)') + $nl
+    $s = $s + (ShowBlock 'DOCKER_MIRROR_TAG_INCLUDE_HOST' $c '0' '0') + $nl
+    $s = $s + (ShowBlock 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST' $c '0' '0')
+    [Console]::Out.Write($s)
+}
+function ReadSwitchPrompt([string]$name, [string]$def) {
+    $show = $def
+    if ([string]::IsNullOrEmpty($show)) { $show = '0' }
+    while ($true) {
+        $ans = Read-Host ($name + ' [' + $show + ']')
+        if ([string]::IsNullOrEmpty($ans)) { return $def }
+        if (($ans -ceq '0') -or ($ans -ceq '1')) { return $ans }
+        [Console]::Error.WriteLine('must be 0 or 1')
+    }
 }
 function GetOne([string]$key) {
     if (-not (Known $key)) { FailMsg ('irelay: unknown config key: ' + $key) }
@@ -402,29 +441,72 @@ function Init([object[]]$a) {
         FailUsage
     }
     $cfg = ResolveCfg
-    if ((Test-Path -LiteralPath $cfg) -and (-not $force)) { FailMsg ('irelay: config already exists: ' + $cfg) }
-    if ([string]::IsNullOrEmpty($rep)) { $rep = [Environment]::GetEnvironmentVariable('DOCKER_MIRROR_REP') }
-    $inter = -not [Console]::IsInputRedirected
-    if ([string]::IsNullOrEmpty($rep)) {
-        if ((-not $yes) -and $inter) {
-            while ([string]::IsNullOrEmpty($rep)) { $rep = Read-Host 'DOCKER_MIRROR_REP (required)' }
-        } else {
-            FailMsg 'irelay: DOCKER_MIRROR_REP is required'
+    $exists = Test-Path -LiteralPath $cfg
+    if ($exists -and (-not $force)) { FailMsg ('irelay: config already exists: ' + $cfg) }
+
+    $existing = @{}
+    if ($exists) { $existing = ReadCfg $cfg }
+
+    $defRep = [Environment]::GetEnvironmentVariable('DOCKER_MIRROR_REP')
+    if ([string]::IsNullOrEmpty($defRep)) { $defRep = $existing['DOCKER_MIRROR_REP'] }
+    if ($null -eq $defRep) { $defRep = '' }
+    $defHost = [Environment]::GetEnvironmentVariable('DOCKER_TRANSPORT_SERVER_HOST')
+    if ([string]::IsNullOrEmpty($defHost)) { $defHost = $existing['DOCKER_TRANSPORT_SERVER_HOST'] }
+    if ($null -eq $defHost) { $defHost = '' }
+    $defHsh = [Environment]::GetEnvironmentVariable('DOCKER_MIRROR_TAG_INCLUDE_HOST')
+    if ([string]::IsNullOrEmpty($defHsh)) { $defHsh = $existing['DOCKER_MIRROR_TAG_INCLUDE_HOST'] }
+    if ([string]::IsNullOrEmpty($defHsh)) { $defHsh = '0' }
+    $defHdg = [Environment]::GetEnvironmentVariable('DOCKER_MIRROR_TAG_INCLUDE_DIGEST')
+    if ([string]::IsNullOrEmpty($defHdg)) { $defHdg = $existing['DOCKER_MIRROR_TAG_INCLUDE_DIGEST'] }
+    if ([string]::IsNullOrEmpty($defHdg)) { $defHdg = '0' }
+
+    $inter = (-not [Console]::IsInputRedirected) -and (-not $yes)
+
+    if ($null -ne $rep) {
+        $repVal = $rep
+    } elseif ($inter) {
+        while ($true) {
+            $show = $defRep
+            if ([string]::IsNullOrEmpty($show)) { $show = 'unset' }
+            $ans = Read-Host ('DOCKER_MIRROR_REP [' + $show + ']')
+            if ([string]::IsNullOrEmpty($ans)) { $repVal = $defRep } else { $repVal = $ans }
+            if (-not [string]::IsNullOrEmpty($repVal)) { break }
+            [Console]::Error.WriteLine('DOCKER_MIRROR_REP must not be empty, please retry.')
         }
+    } else {
+        $repVal = $defRep
+        if ([string]::IsNullOrEmpty($repVal)) { FailMsg 'irelay: DOCKER_MIRROR_REP is required' }
     }
-    if ($null -eq $hostv) {
-        if ((-not $yes) -and $inter) { $hostv = Read-Host 'DOCKER_TRANSPORT_SERVER_HOST (optional, enter to skip)' } else { $hostv = '' }
+
+    if ($null -ne $hostv) {
+        $hostVal = $hostv
+    } elseif ($inter) {
+        $show = $defHost
+        if ([string]::IsNullOrEmpty($show)) { $show = 'empty' }
+        $ans = Read-Host ('DOCKER_TRANSPORT_SERVER_HOST [' + $show + ']')
+        if ([string]::IsNullOrEmpty($ans)) { $hostVal = $defHost } else { $hostVal = $ans }
+    } else {
+        $hostVal = $defHost
     }
-    if ($null -eq $hsh) {
-        if ((-not $yes) -and $inter) { $hsh = Read-Host 'Include registry in mirror tag? (0=no default, 1=yes)' } else { $hsh = '0' }
-        if ([string]::IsNullOrEmpty($hsh)) { $hsh = '0' }
+
+    if ($null -ne $hsh) {
+        $hshVal = $hsh
+    } elseif ($inter) {
+        $hshVal = ReadSwitchPrompt 'DOCKER_MIRROR_TAG_INCLUDE_HOST' $defHsh
+    } else {
+        $hshVal = $defHsh
     }
-    if ($null -eq $hdg) {
-        if ((-not $yes) -and $inter) { $hdg = Read-Host 'Include input digest in mirror tag? (0=no default, 1=yes)' } else { $hdg = '0' }
-        if ([string]::IsNullOrEmpty($hdg)) { $hdg = '0' }
+
+    if ($null -ne $hdg) {
+        $hdgVal = $hdg
+    } elseif ($inter) {
+        $hdgVal = ReadSwitchPrompt 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST' $defHdg
+    } else {
+        $hdgVal = $defHdg
     }
+
     $nl = NewLine2
-    $text = 'DOCKER_MIRROR_REP=' + $rep + $nl + 'DOCKER_TRANSPORT_SERVER_HOST=' + $hostv + $nl + 'DOCKER_MIRROR_TAG_INCLUDE_HOST=' + $hsh + $nl + 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST=' + $hdg + $nl
+    $text = 'DOCKER_MIRROR_REP=' + $repVal + $nl + 'DOCKER_TRANSPORT_SERVER_HOST=' + $hostVal + $nl + 'DOCKER_MIRROR_TAG_INCLUDE_HOST=' + $hshVal + $nl + 'DOCKER_MIRROR_TAG_INCLUDE_DIGEST=' + $hdgVal + $nl
     $tmp = TempPath $cfg
     WriteTmp $tmp $text $cfg
     if (-not (ValidateCfg $tmp)) { Remove-Item -LiteralPath $tmp -Force; exit 1 }
@@ -509,6 +591,7 @@ $act = [string]$argv[1]
 $rest = @()
 if ($argv.Length -gt 2) { $rest = @($argv[2..($argv.Length - 1)]) }
 if ($act -eq 'show') { if ($rest.Length -ne 0) { FailUsage }; Show; exit 0 }
+if ($act -eq 'showall') { if ($rest.Length -ne 0) { FailUsage }; ShowAll; exit 0 }
 if ($act -eq 'path') { if ($rest.Length -ne 0) { FailUsage }; GetPath; exit 0 }
 if ($act -eq 'get') { if ($rest.Length -ne 1) { FailUsage }; GetOne ([string]$rest[0]); exit 0 }
 if ($act -eq 'init') { Init $rest; exit 0 }

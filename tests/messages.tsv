@@ -1,4 +1,4 @@
-usage	irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|path|get|init|set|unset>
+usage	irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|showall|path|get|init|set|unset>
 rep-required	irelay: DOCKER_MIRROR_REP is required
 rep-invalid	irelay: invalid DOCKER_MIRROR_REP: <value>
 host-invalid	irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_HOST: <value>
