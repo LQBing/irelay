@@ -37,7 +37,7 @@ $GH_HOST = 'https://raw.githubusercontent.com/LQBing/irelay'
 $OSS_HOST = 'https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay'
 $Prog = 'irelay'
 $BinName = 'irelay.bat'
-$VERSION = '0.1.0'
+$VERSION = '0.1.1'
 $VersionEffective = if ([string]::IsNullOrEmpty($Version)) { $VERSION } else { $Version }
 
 function Fail([string]$message) {
@@ -91,6 +91,7 @@ function Invoke-Fetch([string]$url, [string]$dest) {
             $handler = New-Object System.Net.Http.HttpClientHandler
             $handler.ConnectTimeout = [TimeSpan]::FromSeconds(5)
             $client = New-Object System.Net.Http.HttpClient($handler)
+            $client.Timeout = [TimeSpan]::FromSeconds(60)
             try {
                 $response = $client.GetAsync($url).GetAwaiter().GetResult()
                 if (-not $response.IsSuccessStatusCode) { return $false }

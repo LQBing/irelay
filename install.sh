@@ -10,7 +10,7 @@ set -u
 LC_ALL=C
 export LC_ALL
 
-VERSION="0.1.0"
+VERSION="0.1.1"
 GH_HOST="https://raw.githubusercontent.com/LQBing/irelay"
 OSS_HOST="https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay"
 
@@ -24,7 +24,7 @@ die() {
 usage() {
     cat >&2 <<'EOF'
 用法: install.sh [选项]
-  --version <v>        安装指定版本（默认 0.1.0）
+  --version <v>        安装指定版本（默认 0.1.1）
   --source <base>      覆盖整个下载源（<base>/irelay.sh 与 <base>/SHA256SUMS）
   --prefer-oss         优先使用 OSS 源（也可设 IRELAY_SOURCE=oss）
   --insecure           跳过 SHA256 校验

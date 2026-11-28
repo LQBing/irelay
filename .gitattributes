@@ -1,8 +1,11 @@
-# 统一换行策略（防止 clone 后 .bat 变 LF-only 导致 cmd 解析 % 出错）
-# .bat/.cmd 必须 CRLF；.sh 必须 LF
-*.bat text eol=crlf
-*.cmd text eol=crlf
-*.ps1 text eol=crlf
+# 统一换行策略
+# .bat/.cmd/.ps1 以二进制（-text）方式提交工作树字节：工作树是 CRLF，blob 就是 CRLF，
+#   这样 raw.githubusercontent.com 直接返回 CRLF，cmd.exe 解析 % 才不会出错。
+# .sh/.md/.tsv/SHA256SUMS 强制 LF。
+*.bat -text whitespace=cr-at-eol
+*.cmd -text whitespace=cr-at-eol
+*.ps1 -text whitespace=cr-at-eol
 *.sh  text eol=lf
 *.md  text eol=lf
 *.tsv text eol=lf
+SHA256SUMS text eol=lf
