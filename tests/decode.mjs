@@ -363,9 +363,11 @@ export function verify(rows) {
 
   for (const row of rows) {
     if (row.expectExit !== 0) continue;
+    // Only push/pull carry the IMAGE/MIRROR two-line contract; --check success
+    // rows print OK and carry no CANON, so they are outside this oracle.
+    if (row.argv[0] !== 'push' && row.argv[0] !== 'pull') continue;
     try {
       const sub = row.argv[0];
-      if (sub !== 'push' && sub !== 'pull') throw new Error(`unexpected subcommand ${JSON.stringify(sub)}`);
       const ref = row.argv[1];
       if (ref === undefined) throw new Error('success row has no REF argument');
       const parsed = parseRef(ref);

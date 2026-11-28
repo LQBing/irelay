@@ -24,6 +24,28 @@ exit. Only the exit code / message differ where noted.
 | *(empty)* — `irelay push ""` | exit **1**, `irelay: invalid reference: ` (trailing space, then LF) | exit **1**, `irelay: invalid reference: ` (then CRLF) | The two legs *agree* (byte-equal after `\r\n`→`\n`), but `tests/run.mjs` splits `argv` on spaces and drops empty tokens, so an empty argument cannot be a row. This is the empty-REF proof required by the todo: both implementations reject it with the frozen `invalid reference` message, zero-byte stdout and **no docker call**; it is simply proven here by direct invocation instead of a table row. `tests/run.mjs` is frozen, so the row cannot be added without weakening the harness contract. |
 | `a b:1` (embedded space) | exit **1**, `irelay: invalid reference: a b:1` | exit **1**, `irelay: invalid reference: a b:1` | The harness contract in `tests/run.mjs` states "no test value may contain a space" (argv/env cells are space-separated). The value is otherwise a clean, non-divergent rejection (zero-byte stdout, no docker), but it cannot be carried by the table grammar. |
 
+## Config-file / environment values containing `%` or a literal `"`
+
+Distinct from the REF values in the table above, a **configuration-file value**
+or **environment value** (one of the four settings, realistically
+`DOCKER_TRANSPORT_SERVER_HOST`) that contains a `%` or a literal `"` cannot be
+carried reliably into `irelay.bat`:
+
+* **Observed behaviour.** `irelay.sh` (dash) accepts and uses such a value
+  verbatim — its config parser reads `KEY=VALUE` literally and never `eval`s it,
+  so e.g. a host like `user@host%20example` or a value with an embedded `"`
+  reaches the `docker`/`ssh` call unchanged. `irelay.bat` does not: the value
+  round-trips through `cmd`'s parser and the two legs diverge.
+* **Reason.** `irelay.bat` surfaces the value through `set`/`call` and `%VAR%`
+  expansion. `cmd` re-parses the substituted text, so `%` starts a variable
+  reference and a `"` toggles quoting — there is no batch-level way to hand such
+  bytes to the child `docker` invocation unexpanded.
+* **This is a documented platform limitation of `cmd`, not a parity gap.** The
+  supported reference/path grammar in `docs/SPEC.md` never contains `%` or `"`,
+  so no supported input is affected, and we do not intend to make the batch leg
+  accept these bytes. No `tests/cases.tsv` row was added: the harness cannot
+  express them for the `bat` leg without diverging by construction.
+
 ## Notes
 
 - The literal-double-quote row is the important one: it is a **real
@@ -36,3 +58,5 @@ exit. Only the exit code / message differ where noted.
   variable, uppercase-hex digests, IPv6+port, `host:port/path`, uppercase tags,
   IPv4, NAME > 255, `--help`/`-h`, the two-fault ordering rows and duplicate
   push idempotence) is a normal `impl=both` row in `tests/cases.tsv`.
+
+- tests/run.mjs now also injects a per-case IRELAY_CONFIG fixture. Rows whose expectations embed a fixture path (for example the cannot-read-config message with @CFGDIR@) are inherently platform-specific (a WSL /mnt path vs a Windows drive path), so the runner verifies them per leg and skips the cross-leg byte comparison for those rows only; every other row stays byte-equal after CRLF folding.

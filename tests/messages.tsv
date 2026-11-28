@@ -1,4 +1,4 @@
-usage	irelay: usage: irelay push <REF> | irelay pull <REF>
+usage	irelay: usage: irelay push <REF> | irelay pull <REF> | irelay --check | irelay config <show|showall|path|get|init|set|unset>
 rep-required	irelay: DOCKER_MIRROR_REP is required
 rep-invalid	irelay: invalid DOCKER_MIRROR_REP: <value>
 host-invalid	irelay: invalid DOCKER_MIRROR_TAG_INCLUDE_HOST: <value>
@@ -8,3 +8,7 @@ tag-too-long	irelay: mirror tag too long: <len> > 128
 pull-failed	irelay: docker pull failed: <ref>
 tag-failed	irelay: docker tag failed: <src> -> <dst>
 push-failed	irelay: docker push failed: <ref>
+config-unreadable	irelay: cannot read config: <path>
+config-exists	irelay: config already exists: <path>
+config-unknown-key	irelay: unknown config key: <key>
+config-unwritable	irelay: cannot write config: <path>
