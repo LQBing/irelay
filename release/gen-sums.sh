@@ -1,23 +1,37 @@
 #!/bin/sh
-# gen-sums.sh -- regenerate the repo-root SHA256SUMS from the worktree payloads.
+# gen-sums.sh -- write SHA256SUMS for the release payloads.
 #
-# FILES order is fixed and matches publish-oss.sh. Output is
-# "<sha256> *<name>" (sha256sum binary mode) with LF, written to the repo root
-# regardless of the current directory. Run this before the release commit so
-# the committed sums match the blobs that will be tagged.
+# Usage: release/gen-sums.sh [output]
+#
+# Defaults to <repo>/release/dist/SHA256SUMS. Fixed payload order, sha256sum
+# binary mode ("hash *name") and LF, and relative outputs resolve against the
+# repo root so the result does not depend on the caller's cwd.
 set -eu
 LC_ALL=C
 export LC_ALL
 
 FILES="irelay.sh irelay.bat install.sh install.ps1 install.cmd"
 
+die() {
+    printf 'gen-sums: %s\n' "$1" >&2
+    exit 1
+}
+
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
 
+out=${1:-release/dist/SHA256SUMS}
+case "$out" in
+    /*) ;;
+    *) out="$repo_root/$out" ;;
+esac
+out_dir=$(dirname "$out")
+mkdir -p "$out_dir" || die "无法创建输出目录: $out_dir"
+
 for f in $FILES; do
-    [ -f "$f" ] || { printf 'gen-sums: 缺少文件 %s\n' "$f" >&2; exit 1; }
+    [ -f "$f" ] || die "缺少文件 $f"
 done
 
-# Binary mode (-b) yields "hash *name", matching the installer parsers,
-# and hashes the exact bytes (so CRLF payloads hash as CRLF).
-sha256sum -b $FILES > SHA256SUMS
+# Binary mode (-b) yields "hash *name", matching the installer parsers, and
+# hashes the exact bytes (so CRLF payloads hash as CRLF).
+sha256sum -b $FILES > "$out" || die "写入 $out 失败"

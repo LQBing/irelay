@@ -1,17 +1,23 @@
 ﻿# install.ps1 -- irelay installer for Windows.
 #
-# Downloads irelay.bat from GitHub raw (or OSS with -PreferOss), verifies it
-# against SHA256SUMS from the same base, installs it atomically, asks for the
-# four settings, delegates config writing to the installed `irelay config init`
-# and runs `irelay --check`. Never edits PATH, profile files or the registry;
-# when the target directory is not on PATH it prints the full invocation.
+# Downloads irelay.bat from the GitHub Release assets (or OSS with -PreferOss),
+# verifies it against SHA256SUMS from the same base, installs it atomically,
+# asks for the four settings, delegates config writing to the installed
+# `irelay config init` and runs `irelay --check`. Never edits PATH, profile
+# files or the registry; when the target directory is not on PATH it prints
+# the full invocation.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 [options]
 #
 # See docs/irelay-design.md §13.
+#
+# PowerShell variables are case-insensitive, so a $Version parameter would be
+# clobbered by the $VERSION default constant below; the CLI name is kept as an
+# alias of $VersionRequested instead.
 [CmdletBinding()]
 param(
-    [string]$Version = '',
+    [Alias('Version')]
+    [string]$VersionRequested = '',
     [string]$Source = '',
     [switch]$PreferOss,
     [switch]$Insecure,
@@ -33,21 +39,27 @@ $ErrorActionPreference = 'Stop'
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {}
-$GH_HOST = 'https://raw.githubusercontent.com/LQBing/irelay'
+$GH_REPO = 'https://github.com/LQBing/irelay/releases/download'
 $OSS_HOST = 'https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay'
 $Prog = 'irelay'
 $BinName = 'irelay.bat'
-$VERSION = '0.1.1'
-$VersionEffective = if ([string]::IsNullOrEmpty($Version)) { $VERSION } else { $Version }
+$VERSION = '0.1.2'
+$VersionEffective = if ([string]::IsNullOrEmpty($VersionRequested)) { $VERSION } else { $VersionRequested }
 
 function Fail([string]$message) {
     [Console]::Error.WriteLine("irelay-install: $message")
     exit 1
 }
 
+if ($VersionEffective -match '^v') {
+    Fail "版本号不要带前导 v（传入 <version>，例如 0.1.2）：$VersionEffective"
+}
+
+if ($VersionEffective -match '[^0-9A-Za-z._-]') { Fail "版本号含非法字符: $VersionEffective" }
+
 function Resolve-Sources {
     if (-not [string]::IsNullOrEmpty($Source)) { return @($Source) }
-    $gh = "$GH_HOST/v$VersionEffective"
+    $gh = "$GH_REPO/v$VersionEffective"
     $oss = "$OSS_HOST/$VersionEffective"
     if ($PreferOss -or $env:IRELAY_SOURCE -eq 'oss') { return @($oss, $gh) }
     return @($gh, $oss)
@@ -87,22 +99,7 @@ function Resolve-Config {
 
 function Invoke-Fetch([string]$url, [string]$dest) {
     try {
-        if ($url -match 'raw\.githubusercontent\.com') {
-            $handler = New-Object System.Net.Http.HttpClientHandler
-            $handler.ConnectTimeout = [TimeSpan]::FromSeconds(5)
-            $client = New-Object System.Net.Http.HttpClient($handler)
-            $client.Timeout = [TimeSpan]::FromSeconds(60)
-            try {
-                $response = $client.GetAsync($url).GetAwaiter().GetResult()
-                if (-not $response.IsSuccessStatusCode) { return $false }
-                $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
-                [System.IO.File]::WriteAllBytes($dest, $bytes)
-            } finally {
-                $client.Dispose()
-            }
-        } else {
-            Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $dest -TimeoutSec 300
-        }
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $dest -TimeoutSec 60
         return $true
     } catch {
         return $false

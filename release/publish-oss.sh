@@ -4,11 +4,11 @@
 # Usage: release/publish-oss.sh <version>
 #
 # Refuses a leading "v", a dirty tree, a missing v<version> tag, version skew
-# between install.sh/install.ps1 and <version>, stale README URLs, EOL
-# violations in the tag blobs, and any hash mismatch between the tag blobs and
-# the committed SHA256SUMS. Uploads the *blob* bytes (raw serves these exact
-# bytes), SHA256SUMS last, then latest.txt. latest.txt is reserved/unused by
-# the installers. Does not create tags or push to git.
+# between install.sh/install.ps1 and <version>, stale README URLs, and EOL
+# violations in the tag blobs. Rebuilds SHA256SUMS from the tag blobs, uploads
+# the five payloads (blob bytes) -> SHA256SUMS -> latest.txt, then prints the
+# public URLs. SHA256SUMS is a release artifact and is never committed. Does
+# not create tags or push to git.
 set -eu
 LC_ALL=C
 export LC_ALL
@@ -24,11 +24,9 @@ die() {
 }
 
 version=${1:-}
-if [ -z "$version" ]; then
-    die "用法: release/publish-oss.sh <version>"
-fi
+[ -n "$version" ] || die "用法: release/publish-oss.sh <version>"
 case "$version" in
-    v*) die "版本号不要带前导 v（传入 <version>，例如 0.1.1）" ;;
+    v*) die "版本号不要带前导 v（传入 <version>，例如 0.1.2）" ;;
     *[!0-9A-Za-z._-]*) die "版本号含非法字符: $version" ;;
 esac
 tag="v$version"
@@ -48,8 +46,6 @@ for f in $FILES; do
     git cat-file blob "$tag:$f" > "$work/$f" 2>/dev/null || die "无法读取 blob $tag:$f"
     [ -s "$work/$f" ] || die "blob $tag:$f 为空"
 done
-git cat-file blob "$tag:SHA256SUMS" > "$work/SHA256SUMS" 2>/dev/null || die "tag $tag 中缺少 SHA256SUMS"
-[ -s "$work/SHA256SUMS" ] || die "tag $tag 的 SHA256SUMS 为空"
 
 # --- version lockstep (README + both installers must agree) ---
 git cat-file blob "$tag:install.sh" | grep -Fxq "VERSION=\"$version\"" \
@@ -58,9 +54,8 @@ git cat-file blob "$tag:install.ps1" | grep -Fxq "\$VERSION = '$version'" \
     || die "install.ps1 的 \$VERSION 不等于 $version"
 git cat-file blob "$tag:README.md" | grep -Fq "v$version" \
     || die "README.md 未包含 v$version"
-if git cat-file blob "$tag:README.md" | grep -Fq '0.1.0'; then
-    die "README.md 仍包含旧 0.1.0 安装 URL"
-fi
+git cat-file blob "$tag:README.md" | grep -Fq "/$version/" \
+    || die "README.md 未包含 /$version/ 安装 URL"
 
 # --- EOL assertions on the blob bytes ---
 count_bytes() { # $1=file $2=tr-set
@@ -82,22 +77,16 @@ for f in $FILES; do
         *.sh) lf_only "$work/$f" "$f" ;;
     esac
 done
+
+# --- rebuild SHA256SUMS from the tag blobs ---
+( cd "$work" && sha256sum -b $FILES ) > "$work/SHA256SUMS" || die "生成 SHA256SUMS 失败"
 lf_only "$work/SHA256SUMS" "SHA256SUMS"
+[ "$(wc -l < "$work/SHA256SUMS" | tr -d ' ')" -eq 5 ] || die "SHA256SUMS 条目数不是 5"
+listed=$(awk '{ n=$2; sub(/^\*/, "", n); printf "%s ", n }' "$work/SHA256SUMS")
+listed=${listed% }
+[ "$listed" = "$FILES" ] || die "SHA256SUMS 顺序/条目不符: $listed"
 
-# --- recompute sums from blobs; compare order-independent name->hash map ---
-( cd "$work" && sha256sum -b $FILES ) > "$work/.recomputed" || die "重算 SHA256SUMS 失败"
-normalize_map() { # "hash *name" -> sorted "name hash"
-    awk '{ h=$1; n=$2; sub(/^\*/, "", n); print n, h }' "$1" | LC_ALL=C sort
-}
-normalize_map "$work/.recomputed" > "$work/.map_new"
-normalize_map "$work/SHA256SUMS" > "$work/.map_old"
-if ! cmp -s "$work/.map_new" "$work/.map_old"; then
-    printf 'publish-oss: committed SHA256SUMS 与 blob 重算不一致\n' >&2
-    diff -u "$work/.map_old" "$work/.map_new" >&2 || true
-    die "校验和不一致，拒绝发布"
-fi
-
-# --- upload blob bytes; SHA256SUMS last, then latest.txt ---
+# --- upload blob bytes; SHA256SUMS after the payloads, then latest.txt ---
 for f in $FILES; do
     ossutil cp -f "$work/$f" "$OSS_ROOT/$version/$f"
 done

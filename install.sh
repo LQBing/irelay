@@ -1,17 +1,16 @@
 #!/bin/sh
 # install.sh -- irelay installer for Linux and macOS (POSIX sh).
 #
-# Downloads irelay.sh from GitHub raw (or OSS when --prefer-oss), verifies it
-# against SHA256SUMS from the same base, installs it atomically as "irelay",
-# asks for the four settings, delegates config writing to the installed
-# `irelay config init` and runs `irelay --check`.
+# Downloads irelay.sh from the GitHub Release assets (or OSS when --prefer-oss),
+# verifies it against SHA256SUMS from the same base, installs it atomically as
+# "irelay", asks for the four settings, delegates config writing to the
+# installed `irelay config init` and runs `irelay --check`.
 # Never edits PATH, profile files or any registry. See docs/irelay-design.md §13.
 set -u
 LC_ALL=C
 export LC_ALL
 
-VERSION="0.1.1"
-GH_HOST="https://raw.githubusercontent.com/LQBing/irelay"
+VERSION="0.1.2"
 OSS_HOST="https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay"
 
 PROG=irelay
@@ -24,7 +23,7 @@ die() {
 usage() {
     cat >&2 <<'EOF'
 用法: install.sh [选项]
-  --version <v>        安装指定版本（默认 0.1.1）
+  --version <v>        安装指定版本（默认 0.1.2，不要带前导 v）
   --source <base>      覆盖整个下载源（<base>/irelay.sh 与 <base>/SHA256SUMS）
   --prefer-oss         优先使用 OSS 源（也可设 IRELAY_SOURCE=oss）
   --insecure           跳过 SHA256 校验
@@ -96,7 +95,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 [ -n "$VERSION_OVERRIDE" ] && VERSION=$VERSION_OVERRIDE
-GH_BASE="$GH_HOST/v$VERSION"
+case "$VERSION" in
+    '') die "版本号不能为空" ;;
+    v*) die "版本号不要带前导 v（传入 <version>，例如 0.1.2）" ;;
+    *[!0-9A-Za-z._-]*) die "版本号含非法字符: $VERSION" ;;
+esac
+GH_BASE="https://github.com/LQBing/irelay/releases/download/v$VERSION"
 OSS_BASE="$OSS_HOST/$VERSION"
 
 is_root() {
@@ -179,17 +183,17 @@ fetch_url() {
     fu_dest=$2
     if command -v curl >/dev/null 2>&1; then
         case "$fu_url" in
-            *raw.githubusercontent.com*)
-                curl -fsS --connect-timeout 5 --max-time 60 -o "$fu_dest" "$fu_url" ;;
+            *github.com*)
+                curl -fsSL --connect-timeout 5 --max-time 60 -o "$fu_dest" "$fu_url" ;;
             *)
-                curl -fsS --connect-timeout 10 --max-time 300 -o "$fu_dest" "$fu_url" ;;
+                curl -fsSL --connect-timeout 10 --max-time 300 -o "$fu_dest" "$fu_url" ;;
         esac
     elif command -v wget >/dev/null 2>&1; then
         case "$fu_url" in
-            *raw.githubusercontent.com*)
-                wget -q --timeout=5 --tries=1 -O "$fu_dest" "$fu_url" ;;
+            *github.com*)
+                wget -q --connect-timeout=5 --read-timeout=60 --tries=1 --max-redirect=10 -O "$fu_dest" "$fu_url" ;;
             *)
-                wget -q --timeout=30 --tries=1 -O "$fu_dest" "$fu_url" ;;
+                wget -q --connect-timeout=10 --read-timeout=300 --tries=1 --max-redirect=10 -O "$fu_dest" "$fu_url" ;;
         esac
     else
         return 1

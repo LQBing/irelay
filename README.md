@@ -4,26 +4,35 @@
 
 ## 安装
 
-国内优先走 OSS（`--prefer-oss`）：
+默认 GitHub Release 优先，失败回退 OSS：
 
 ```sh
 # Linux / macOS
-curl -fsSL https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/0.1.1/install.sh | sh -s -- --prefer-oss
+curl -fsSL https://github.com/LQBing/irelay/releases/download/v0.1.2/install.sh | sh -s --
 ```
 
 ```powershell
 # Windows PowerShell
-irm https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/0.1.1/install.ps1 -OutFile "$env:TEMP\irelay-install.ps1"
+irm https://github.com/LQBing/irelay/releases/download/v0.1.2/install.ps1 -OutFile "$env:TEMP\irelay-install.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\irelay-install.ps1"
+```
+
+> GitHub 路径要求对应版本的 GitHub Release 已创建（附件为五个 payload 加 `SHA256SUMS`）；校验和只存在于发布附件（GitHub Release / OSS），仓库里不再提交 `SHA256SUMS`。
+
+国内网络可优先走 OSS（`--prefer-oss`）：
+
+```sh
+# Linux / macOS
+curl -fsSL https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/0.1.2/install.sh | sh -s -- --prefer-oss
+```
+
+```powershell
+# Windows PowerShell
+irm https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/0.1.2/install.ps1 -OutFile "$env:TEMP\irelay-install.ps1"
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\irelay-install.ps1" -PreferOss
 ```
 
 > Windows cmd 用户也可用 `install.cmd`：它是 `install.ps1` 的薄封装（`powershell -File "%~dp0install.ps1" %*`），必须和 `install.ps1` 放在同一目录。
-
-默认（GitHub raw 优先，失败回退 OSS）：
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/LQBing/irelay/v0.1.1/install.sh | sh -s --
-```
 
 安装器会自动询问中转仓库与开关，然后调用已安装的 `irelay config init` 写配置（不再自己拼文件），并运行 `irelay --check` 自检。安装位置：
 
@@ -111,7 +120,7 @@ irelay pull alpine:3.19
 
 ```sh
 # Linux / macOS：先把安装脚本取回当前目录（或改用本地克隆里的 install.sh）
-curl -fsSL https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/0.1.1/install.sh -o install.sh
+curl -fsSL https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/0.1.2/install.sh -o install.sh
 # 只删二进制；加 --purge 连配置一起删
 sh ./install.sh --uninstall
 sh ./install.sh --uninstall --purge
@@ -125,7 +134,7 @@ sh ./install.sh --uninstall --bin-dir /custom/bin
 
 ```powershell
 # Windows：install.ps1 同样不在 PATH 上，先取回（或直接用本地克隆里的）
-irm https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/0.1.1/install.ps1 -OutFile "$env:TEMP\irelay-install.ps1"
+irm https://lqbing.oss-cn-hangzhou.aliyuncs.com/irelay/0.1.2/install.ps1 -OutFile "$env:TEMP\irelay-install.ps1"
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\irelay-install.ps1" -Uninstall -Purge
 ```
 
