@@ -142,5 +142,6 @@ Windows 安装时若用了 `-Portable <dir>`，卸载时要传同一个 `-Portab
 
 ## 文档
 
+- `VERSIONS.md` — 版本发布记录。
 - `docs/SPEC.md` — 规格摘要。
 - `docs/irelay-design.md` — 设计说明与已确认决策。

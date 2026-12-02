@@ -2,7 +2,7 @@
 
 按以下顺序发布一个版本（以 `0.1.2` 为例）：
 
-1. 升级版本号：`install.sh` 的 `VERSION`、`install.ps1` 的 `$VERSION`、`README.md` 的安装/卸载 URL、`docs/irelay-design.md` 的版本示例，保持一致。
+1. 升级版本号：`install.sh` 的 `VERSION`、`install.ps1` 的 `$VERSION`、`README.md` 的安装/卸载 URL、`docs/irelay-design.md` 的版本示例，保持一致；并在 `VERSIONS.md` 顶部新增该版本行与小节，旧版本「状态」改为「可用」。
 2. 生成校验和：`sh release/gen-sums.sh` 写入 `release/dist/SHA256SUMS`（固定 5 个 payload，`hash *file` + LF；`release/dist/` 已 gitignore，不提交）。
 3. 提交改动：`git add -A && git commit -m "release: 0.1.2 (release-asset GitHub source, release-only SHA256SUMS)"`。
 4. 打 tag：`git tag -a v0.1.2 -m "irelay v0.1.2"`。
